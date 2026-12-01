@@ -1,0 +1,117 @@
+package com.nevaglass.cam.core
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.Random
+import kotlin.math.abs
+
+class CoreTest {
+    private fun gray(v: Int) = (0xff shl 24) or (v shl 16) or (v shl 8) or v
+    private fun red(p: Int) = (p shr 16) and 0xff
+    private fun blue(p: Int) = p and 0xff
+
+    /** Tekstur blok acak yang halus, bisa digeser dan diubah eksposurnya. */
+    private fun scene(w: Int, h: Int, dx: Int = 0, dy: Int = 0, gain: Float = 1f): Frame {
+        val rnd = Random(7)
+        val cells = IntArray(64 * 64) { 40 + rnd.nextInt(170) }
+        return Frame(w, h, IntArray(w * h) {
+            val x = (it % w) - dx
+            val y = (it / w) - dy
+            gray((cells[(Math.floorMod(y / 9, 64)) * 64 + Math.floorMod(x / 9, 64)] * gain).toInt().coerceIn(0, 255))
+        })
+    }
+
+    @Test fun filterAsliTidakMengubahWarna() {
+        val px = intArrayOf(gray(0), gray(128), gray(255), 0xff3366cc.toInt())
+        val copy = px.copyOf()
+        ColorMath.apply(px, Filter.ASLI.matrix())
+        assertArrayEquals(copy, px)
+    }
+
+    @Test fun hangatDanDinginBerlawananArah() {
+        val warm = intArrayOf(gray(128)).also { ColorMath.apply(it, Filter.HANGAT.matrix()) }[0]
+        val cool = intArrayOf(gray(128)).also { ColorMath.apply(it, Filter.DINGIN.matrix()) }[0]
+        assertTrue(red(warm) > blue(warm))
+        assertTrue(blue(cool) > red(cool))
+    }
+
+    @Test fun dramatisMenaikkanKontras() {
+        val px = intArrayOf(gray(64), gray(192))
+        ColorMath.apply(px, Filter.DRAMATIS.matrix())
+        assertTrue(red(px[1]) - red(px[0]) > 128)
+    }
+
+    @Test fun pergeseranTerdeteksi() {
+        assertEquals(11 to -7, estimateShift(scene(320, 240), scene(320, 240, 11, -7), 30))
+        assertEquals(-5 to 9, estimateShift(scene(320, 240), scene(320, 240, -5, 9, 0.5f), 30))
+    }
+
+    @Test fun hdrMemulihkanHighlightDanShadow() {
+        val w = 128
+        val h = 64
+        // Kiri gelap, kanan sangat terang.
+        fun shot(gain: Float) = Frame(w, h, IntArray(w * h) {
+            gray(((if (it % w < w / 2) 20 else 230) * gain).toInt().coerceIn(0, 255))
+        })
+        val out = fuseExposures(listOf(shot(1f), shot(0.4f), shot(3f)))
+        assertTrue("shadow naik", red(out.pixels[32 * w + 10]) > 30)
+        assertTrue("highlight turun", red(out.pixels[32 * w + 118]) < 225)
+    }
+
+    @Test fun nightMengurangiNoise() {
+        val rnd = Random(3)
+        val clean = scene(160, 120)
+        fun noisy() = Frame(160, 120, IntArray(160 * 120) {
+            gray((red(clean.pixels[it]) + (rnd.nextGaussian() * 8).toInt()).coerceIn(0, 255))
+        })
+        fun error(f: Frame) = f.pixels.indices.sumOf { abs(red(f.pixels[it]) - red(clean.pixels[it])) }
+        val first = noisy()
+        val stack = NightStacker(first)
+        repeat(5) { stack.add(noisy()) }
+        assertTrue(error(stack.result(lift = 0f)) < error(first) * 0.6)
+    }
+
+    @Test fun apertureRentangDanKebalikan() {
+        assertEquals(1f, Aperture.strength(1.4f), 1e-4f)
+        assertEquals(0f, Aperture.strength(16f), 1e-4f)
+        assertEquals(2.8f, Aperture.fromSlider(Aperture.toSlider(2.8f)), 1e-3f)
+        assertEquals("f/1.8", Aperture.label(1.8f))
+    }
+
+    @Test fun bokehMenjagaSubjekDanMemburamkanLatar() {
+        val w = 100
+        val h = 100
+        val sharp = IntArray(w * h) { gray(if ((it % w) % 2 == 0) 0 else 255) }
+        val blurred = Frame(w, h, sharp.copyOf().also { Bokeh.blur(it, w, h, 4) })
+        val mask = Bokeh.ellipseMask(w, h, 0.5f, 0.5f, 0.2f, 0.2f)
+        val out = sharp.copyOf()
+        Bokeh.compositeRows(out, w, h, 0, h, blurred, mask, w, h)
+        assertEquals(sharp[50 * w + 50], out[50 * w + 50])
+        assertTrue(abs(red(out[5 * w + 5]) - 128) < 40)
+    }
+
+    @Test fun motionPhotoMenyisipkanXmpDanVideo() {
+        val exif = byteArrayOf(-1, -31, 0, 8, 'E'.code.toByte(), 'x'.code.toByte(), 'i'.code.toByte(), 'f'.code.toByte(), 0, 0)
+        val body = byteArrayOf(-1, -37, 0, 4, 1, 2, -1, -39)
+        val jpeg = byteArrayOf(-1, -40) + exif + body
+        val video = byteArrayOf(9, 8, 7, 6, 5)
+        val out = ByteArrayOutputStream()
+        MotionPhoto.write(out, jpeg, video.size.toLong(), 1_500_000) { it.write(video) }
+        val bytes = out.toByteArray()
+        assertEquals(12, MotionPhoto.insertionPoint(jpeg))
+        assertArrayEquals(video, bytes.copyOfRange(bytes.size - video.size, bytes.size))
+        val len = ((bytes[14].toInt() and 0xff) shl 8) or (bytes[15].toInt() and 0xff)
+        assertArrayEquals(body, bytes.copyOfRange(14 + len, bytes.size - video.size))
+        assertTrue(String(bytes).contains("Item:Length=\"5\""))
+    }
+
+    @Test fun cropMengikutiOrientasi() {
+        assertEquals(CropRect(0, 500, 3000, 3000), Geometry.centerCrop(3000, 4000, Aspect.R1_1, 2f))
+        assertEquals(CropRect(375, 0, 2250, 4000), Geometry.centerCrop(3000, 4000, Aspect.R16_9, 2f))
+        assertEquals(CropRect(0, 375, 4000, 2250), Geometry.centerCrop(4000, 3000, Aspect.R16_9, 2f))
+        assertEquals(CropRect(0, 0, 3000, 4000), Geometry.centerCrop(3000, 4000, Aspect.R4_3, 2f))
+    }
+}

@@ -1,0 +1,451 @@
+@file:OptIn(ExperimentalCamera2Interop::class)
+
+package com.nevaglass.cam.camera
+
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCharacteristics
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.Range
+import android.util.Size
+import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.*
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.*
+import androidx.camera.view.PreviewView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import com.nevaglass.cam.config.*
+import com.nevaglass.cam.core.Aperture
+import com.nevaglass.cam.core.Aspect
+import com.nevaglass.cam.core.Filter
+import com.nevaglass.cam.core.MotionPhoto
+import com.nevaglass.cam.core.NightStacker
+import com.nevaglass.cam.core.fuseExposures
+import kotlinx.coroutines.*
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Hal-hal yang mengharuskan kamera diikat ulang bila berubah. */
+data class BindSpec(
+    val mode: CamMode,
+    val front: Boolean,
+    val resolution: String?,
+    val live: Boolean,
+    val videoRes: VideoRes,
+    val fps: Int,
+    val engine: BokehEngine,
+)
+
+fun bindSpec(mode: CamMode, front: Boolean, s: Settings) = BindSpec(
+    mode, front, s.resolution,
+    live = mode == CamMode.LIVE || (mode == CamMode.PHOTO && s.live),
+    videoRes = s.videoRes,
+    fps = if (mode == CamMode.CINEMATIC) s.cineFps else s.fps,
+    engine = s.engine,
+)
+
+class NevaCameraController(private val ctx: Context) {
+    private var provider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var recording: Recording? = null
+    private var processor: BokehProcessor? = null
+    private var tracker: SubjectTracker? = null
+    private val main get() = ContextCompat.getMainExecutor(ctx)
+    private var flash = FlashMode.OFF
+    private var ev = 0f
+    private var rotation = Surface.ROTATION_0
+    private var frontCamera = false
+
+    val focus = FocusState()
+    var ready by mutableStateOf(false); private set
+    var problem by mutableStateOf<String?>(null); private set
+    var minZoom by mutableFloatStateOf(1f); private set
+    var maxZoom by mutableFloatStateOf(1f); private set
+    var evMin by mutableFloatStateOf(0f); private set
+    var evMax by mutableFloatStateOf(0f); private set
+    /** Ukuran foto yang dilaporkan HP, dari terbesar. */
+    var resolutions by mutableStateOf<List<Size>>(emptyList()); private set
+
+    private suspend fun provider(): ProcessCameraProvider = provider ?: suspendCancellableCoroutine { c ->
+        val f = ProcessCameraProvider.getInstance(ctx)
+        f.addListener({ runCatching { f.get() }.fold({ provider = it; c.resume(it) }, { c.resumeWithException(it) }) }, main)
+    }
+
+    private fun parse(s: String?): Size? = s?.let { runCatching { Size.parseSize(it) }.getOrNull() }
+
+    private fun querySizes(p: ProcessCameraProvider, selector: CameraSelector): List<Size> {
+        val info = selector.filter(p.availableCameraInfos).firstOrNull() ?: return emptyList()
+        val map = Camera2CameraInfo.from(info)
+            .getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return emptyList()
+        val all = (map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() +
+            map.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()).distinct()
+        return all.filter { abs(it.width * 3 - it.height * 4) <= it.width / 20 && it.width >= 1600 }
+            .sortedByDescending { it.width.toLong() * it.height }
+    }
+
+    private fun photoCapture(spec: BindSpec): ImageCapture {
+        val wanted = parse(spec.resolution)
+        val selector = ResolutionSelector.Builder()
+            // Membuka mode sensor resolusi tinggi yang normalnya disembunyikan demi kecepatan.
+            .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(
+                if (wanted == null) ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
+                else ResolutionStrategy(wanted, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+            ).build()
+        return ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setResolutionSelector(selector)
+            .setJpegQuality(97)
+            .setTargetRotation(rotation)
+            .build()
+    }
+
+    private fun video(spec: BindSpec): VideoCapture<Recorder> {
+        val q = when {
+            spec.live -> Quality.HD
+            spec.videoRes == VideoRes.HD -> Quality.HD
+            spec.videoRes == VideoRes.UHD -> Quality.UHD
+            else -> Quality.FHD
+        }
+        val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q)))
+            .build()
+        val b = VideoCapture.Builder(recorder).setTargetRotation(rotation)
+        if (!spec.live) b.setTargetFrameRate(Range(spec.fps, spec.fps))
+        return b.build()
+    }
+
+    suspend fun bind(owner: LifecycleOwner, view: PreviewView, spec: BindSpec, faceTrack: Boolean) {
+        ready = false
+        problem = null
+        try {
+            val p = provider()
+            val selector = if (spec.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+            resolutions = querySizes(p, selector)
+            frontCamera = spec.front
+            p.unbindAll()
+            releaseEffect()
+            imageCapture = null
+            videoCapture = null
+
+            val ratio = if (spec.mode.isVideo) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+            else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+            val preview = Preview.Builder()
+                .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
+                .build().also { it.setSurfaceProvider(view.surfaceProvider) }
+
+            val cases = mutableListOf<UseCase>(preview)
+            if (!spec.mode.isVideo) imageCapture = photoCapture(spec).also { cases += it }
+            if (spec.mode.isVideo || spec.live) videoCapture = video(spec).also { cases += it }
+
+            val effectTargets = when (spec.mode) {
+                CamMode.CINEMATIC -> CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE
+                CamMode.PORTRAIT -> CameraEffect.PREVIEW
+                else -> 0
+            }
+            fun group(list: List<UseCase>): UseCaseGroup {
+                val g = UseCaseGroup.Builder()
+                list.forEach { g.addUseCase(it) }
+                if (effectTargets != 0) {
+                    focus.background = false
+                    val t = SubjectTracker(focus, spec.engine == BokehEngine.AI, faceTrack)
+                    val proc = BokehProcessor(focus, t)
+                    tracker = t
+                    processor = proc
+                    g.addEffect(BokehEffect(effectTargets, proc))
+                }
+                return g.build()
+            }
+            camera = try {
+                p.bindToLifecycle(owner, selector, group(cases))
+            } catch (e: IllegalArgumentException) {
+                // Sebagian HP tidak sanggup foto + video sekaligus: Live memakai frame dari video.
+                if (!(spec.live && imageCapture != null)) throw e
+                p.unbindAll()
+                releaseEffect()
+                cases.remove(imageCapture!!)
+                imageCapture = null
+                p.bindToLifecycle(owner, selector, group(cases))
+            }
+            camera?.cameraInfo?.zoomState?.value?.let { minZoom = it.minZoomRatio; maxZoom = it.maxZoomRatio }
+            camera?.cameraInfo?.exposureState?.let { s ->
+                val step = s.exposureCompensationStep.toFloat()
+                evMin = s.exposureCompensationRange.lower * step
+                evMax = s.exposureCompensationRange.upper * step
+            }
+            ready = true
+            setFlash(flash)
+            setEv(ev)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            problem = "Kamera/mode ini tidak didukung: ${e.message?.take(120)}"
+        }
+    }
+
+    private fun releaseEffect() {
+        processor?.release()
+        tracker?.close()
+        processor = null
+        tracker = null
+    }
+
+    fun release() {
+        recording?.stop()
+        provider?.unbindAll()
+        releaseEffect()
+    }
+
+    fun setRotation(r: Int) {
+        rotation = r
+        if (recording == null) {
+            imageCapture?.targetRotation = r
+            videoCapture?.targetRotation = r
+        }
+    }
+
+    fun setZoom(ratio: Float) { camera?.cameraControl?.setZoomRatio(ratio.coerceIn(minZoom, maxZoom)) }
+
+    private fun evIndex(stops: Float): Int? {
+        val s = camera?.cameraInfo?.exposureState ?: return null
+        if (!s.isExposureCompensationSupported) return null
+        val step = s.exposureCompensationStep.toFloat()
+        return (stops / step).roundToInt().coerceIn(s.exposureCompensationRange.lower, s.exposureCompensationRange.upper)
+    }
+
+    fun setEv(stops: Float) {
+        ev = stops
+        evIndex(stops)?.let { camera?.cameraControl?.setExposureCompensationIndex(it) }
+    }
+
+    fun setFlash(mode: FlashMode) {
+        flash = mode
+        imageCapture?.flashMode = when (mode) {
+            FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+            FlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
+            FlashMode.ON -> ImageCapture.FLASH_MODE_ON
+        }
+        // Mode video memakai lampu terus menyala.
+        camera?.cameraControl?.enableTorch(imageCapture == null && mode == FlashMode.ON)
+    }
+
+    fun setBokeh(aperture: Float, faceTrack: Boolean) {
+        focus.strength = Aperture.strength(aperture)
+        tracker?.faceTrack = faceTrack
+    }
+
+    /** [x],[y] dalam piksel PreviewView; [u],[v] koordinat 0..1 pada gambar penuh. */
+    fun focusAt(factory: MeteringPointFactory, x: Float, y: Float, u: Float, v: Float) {
+        camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(factory.createPoint(x, y)).build())
+        tracker?.tap(u, v)
+    }
+
+    // ---------------- foto ----------------
+
+    private suspend fun capture(ic: ImageCapture): File {
+        val file = File.createTempFile("shot", ".jpg", ctx.cacheDir)
+        return try {
+            suspendCancellableCoroutine { c ->
+                ic.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), main,
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) { c.resume(file) }
+                        override fun onError(exception: ImageCaptureException) { c.resumeWithException(exception) }
+                    })
+            }
+        } catch (t: Throwable) {
+            file.delete()
+            throw t
+        }
+    }
+
+    suspend fun takePhoto(mode: CamMode, s: Settings, screenRatio: Float, progress: (String) -> Unit): Uri {
+        val ic = imageCapture ?: error("kamera belum siap")
+        val files = mutableListOf<File>()
+        try {
+            val aspect = if (mode == CamMode.PORTRAIT) Aspect.R4_3 else s.aspect
+            val portrait = mode == CamMode.PORTRAIT
+            if (!portrait && s.night) {
+                repeat(6) { progress("Mode malam ${it + 1}/6, tahan diam"); files += capture(ic) }
+                progress("Menggabungkan…")
+                return withContext(Dispatchers.Default) {
+                    fun frame(f: File) = PhotoProcessor.load(f, aspect, screenRatio, MERGE_PIXELS).let { b ->
+                        PhotoProcessor.toFrame(b).also { b.recycle() }
+                    }
+                    val stack = NightStacker(frame(files[0]))
+                    for (i in 1 until files.size) stack.add(frame(files[i]))
+                    finish(PhotoProcessor.toBitmap(stack.result()), s)
+                }
+            }
+            if (!portrait && s.hdr && evMax > evMin) {
+                try {
+                    listOf(0f, -1.7f, 1.7f).forEachIndexed { i, offset ->
+                        progress("HDR ${i + 1}/3, tahan diam")
+                        evIndex(s.ev + offset)?.let { idx -> camera?.cameraControl?.setExposureCompensationIndex(idx)?.await() }
+                        delay(350) // beri waktu auto-exposure menyesuaikan
+                        files += capture(ic)
+                    }
+                } finally {
+                    setEv(s.ev)
+                }
+                progress("Menggabungkan…")
+                return withContext(Dispatchers.Default) {
+                    val frames = files.map { f ->
+                        val b = PhotoProcessor.load(f, aspect, screenRatio, MERGE_PIXELS)
+                        PhotoProcessor.toFrame(b).also { b.recycle() }
+                    }
+                    finish(PhotoProcessor.toBitmap(fuseExposures(frames)), s)
+                }
+            }
+            val shot = capture(ic).also { files += it }
+            return withContext(Dispatchers.Default) {
+                val untouched = !portrait && s.filter == Filter.ASLI && s.format == PhotoFormat.JPG && aspect == Aspect.R4_3
+                if (untouched) {
+                    // Simpan byte asli: resolusi penuh dan EXIF utuh.
+                    MediaSaver.saveImage(ctx, MediaSaver.newName() + ".jpg", "image/jpeg") { out ->
+                        shot.inputStream().use { it.copyTo(out) }
+                    }
+                } else {
+                    val bmp = PhotoProcessor.load(shot, aspect, screenRatio)
+                    if (portrait) {
+                        progress("Membuat bokeh…")
+                        // Foto bisa landscape sementara fokus diukur pada preview potret.
+                        val upright = bmp.height >= bmp.width
+                        SubjectTracker.portrait(bmp, stillFocus(upright), focus.strength, s.engine == BokehEngine.AI)
+                    }
+                    finish(bmp, s)
+                }
+            }
+        } finally {
+            files.forEach { it.delete() }
+        }
+    }
+
+    /** Preview kamera depan tercermin, sedangkan foto tersimpan tidak. */
+    private fun stillFocus(upright: Boolean) = FocusState().also {
+        it.background = focus.background
+        if (upright) {
+            it.x = if (frontCamera) 1f - focus.x else focus.x
+            it.y = focus.y
+            it.rx = focus.rx
+            it.ry = focus.ry
+        }
+    }
+
+    private fun finish(bmp: android.graphics.Bitmap, s: Settings): Uri {
+        PhotoProcessor.applyFilter(bmp, s.filter)
+        return MediaSaver.saveBitmap(ctx, bmp, s.format).also { bmp.recycle() }
+    }
+
+    private suspend fun com.google.common.util.concurrent.ListenableFuture<*>.await() {
+        suspendCancellableCoroutine<Unit> { c -> addListener({ c.resume(Unit) }, main) }
+    }
+
+    // ---------------- video ----------------
+
+    val isRecording get() = recording != null
+
+    @SuppressLint("MissingPermission")
+    private fun record(pending: PendingRecording, onDone: (Boolean, Uri) -> Unit): Recording {
+        val hasMic = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val p = if (hasMic) pending.withAudioEnabled() else pending
+        return p.start(main) { ev ->
+            if (ev is VideoRecordEvent.Finalize) {
+                recording = null
+                // Berhenti karena aplikasi ke latar tetap menghasilkan file yang sah.
+                val ok = !ev.hasError() || ev.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE
+                onDone(ok, ev.outputResults.outputUri)
+            }
+        }
+    }
+
+    fun startVideo(cinematic: Boolean, onSaved: (Uri?) -> Unit): Boolean {
+        val vc = videoCapture ?: return false
+        if (recording != null) return false
+        val cv = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, MediaSaver.newName(if (cinematic) "NEVA_CINE" else "NEVA_VID"))
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, MediaSaver.VIDEO_DIR)
+        }
+        val opts = MediaStoreOutputOptions.Builder(ctx.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            .setContentValues(cv).build()
+        recording = record(vc.output.prepareRecording(ctx, opts)) { ok, uri -> onSaved(if (ok) uri else null) }
+        return true
+    }
+
+    fun stopVideo() { recording?.stop() }
+
+    /**
+     * Live / Motion Photo: klip sekitar 3 detik, foto utama diambil di tengah klip,
+     * keduanya digabung jadi satu file yang dikenali Google Foto.
+     */
+    suspend fun takeLive(s: Settings, screenRatio: Float): Uri = coroutineScope {
+        val vc = videoCapture ?: error("kamera belum siap")
+        check(recording == null) { "masih merekam" }
+        val clip = File.createTempFile("live", ".mp4", ctx.cacheDir)
+        var still: File? = null
+        val done = CompletableDeferred<Boolean>()
+        try {
+            recording = record(vc.output.prepareRecording(ctx, FileOutputOptions.Builder(clip).build())) { ok, _ ->
+                done.complete(ok)
+            }
+            delay(1500)
+            still = imageCapture?.let { runCatching { capture(it) }.getOrNull() }
+            delay(1500)
+            recording?.stop()
+            check(done.await()) { "klip gagal direkam" }
+            withContext(Dispatchers.Default) {
+                val bmp = still?.let { PhotoProcessor.load(it, s.aspect, screenRatio, MERGE_PIXELS) } ?: run {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(clip.absolutePath)
+                        val frame = mmr.getFrameAtTime(1_500_000, MediaMetadataRetriever.OPTION_CLOSEST)
+                            ?: error("tidak ada frame")
+                        frame.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+                    } finally {
+                        mmr.release()
+                    }
+                }
+                PhotoProcessor.applyFilter(bmp, s.filter)
+                val jpeg = ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
+                bmp.recycle()
+                // Motion Photo selalu JPEG, dan namanya harus berakhiran MP.jpg.
+                MediaSaver.saveImage(ctx, MediaSaver.newName() + ".MP.jpg", "image/jpeg") { out ->
+                    MotionPhoto.write(out, jpeg, clip.length(), 1_500_000) { o -> clip.inputStream().use { it.copyTo(o) } }
+                }
+            }
+        } finally {
+            if (!done.isCompleted) recording?.stop()
+            clip.delete()
+            still?.delete()
+        }
+    }
+
+    private companion object {
+        /** Batas piksel untuk proses multi-frame agar muat di memori. */
+        const val MERGE_PIXELS = 13_000_000L
+    }
+}
