@@ -137,4 +137,21 @@ class CoreTest {
         assertEquals(0.2f, g[12], 1e-6f)
         assertEquals(1f, g[15], 0f)
     }
+
+    @Test fun stabilizerAutoMemilihSatuDanFotoMemakaiOis() {
+        val both = Stabilizers.resolve(Stabilizer.AUTO, true, intArrayOf(0, 1, 2), intArrayOf(0, 1))
+        assertEquals(Stabilization(2, false, "EIS"), both)
+        assertEquals(Stabilization(null, true, "OIS"), Stabilizers.resolve(Stabilizer.AUTO, true, intArrayOf(0), intArrayOf(0, 1)))
+        assertEquals(Stabilization(0, true, "OIS"), Stabilizers.resolve(Stabilizer.OFF, false, intArrayOf(0, 1), intArrayOf(0, 1)))
+        assertEquals(Stabilization(0, false, "Mati"), Stabilizers.resolve(Stabilizer.OFF, true, intArrayOf(0, 1), intArrayOf(0, 1)))
+        assertTrue(Stabilizers.choices(intArrayOf(0), intArrayOf(0)).isEmpty())
+    }
+
+    @Test fun jumlahFrameMengikutiIso() {
+        assertEquals(1, NoiseMode.AUTO.frames(100, false))
+        assertEquals(4, NoiseMode.AUTO.frames(800, false))
+        assertEquals(6, NoiseMode.AUTO.frames(3200, false))
+        assertEquals(1, NoiseMode.MAX.frames(3200, true))
+        assertEquals(1, NoiseMode.OFF.frames(3200, false))
+    }
 }

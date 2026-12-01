@@ -61,6 +61,8 @@ import com.nevaglass.cam.config.*
 import com.nevaglass.cam.core.Aperture
 import com.nevaglass.cam.core.Aspect
 import com.nevaglass.cam.core.Filter
+import com.nevaglass.cam.core.NoiseMode
+import com.nevaglass.cam.core.Stabilizer
 import kotlinx.coroutines.*
 import androidx.compose.foundation.Canvas as DrawCanvas
 
@@ -145,6 +147,7 @@ fun CameraScreen() {
 
     LaunchedEffect(s.flash, controller.ready) { controller.setFlash(s.flash) }
     LaunchedEffect(s.ev, controller.ready) { controller.setEv(s.ev) }
+    LaunchedEffect(s.stabilizer, controller.ready) { controller.setStabilizer(s.stabilizer) }
     LaunchedEffect(s.aperture, s.faceTrack, controller.ready) { controller.setBokeh(s.aperture, s.faceTrack) }
 
     // Preview diberi matriks warna yang sama dengan hasil foto.
@@ -419,6 +422,15 @@ fun CameraScreen() {
                     }
                     if (mode == CamMode.PHOTO || mode == CamMode.PORTRAIT) add(Option(Icons.Default.Image, "FORMAT", if (s.format == PhotoFormat.JPG) "JPG" else "HEIF", s.format == PhotoFormat.HEIF) {
                         update(s.copy(format = s.format.next()))
+                    })
+                    if (mode.isVideo) add(Option(Icons.Default.Vibration, "STABILIZER",
+                        if (s.stabilizer == Stabilizer.AUTO && controller.stabilizerChoices.isNotEmpty()) "Auto · ${controller.stabilizerActive}" else controller.stabilizerActive,
+                        controller.stabilizerActive == "EIS" || controller.stabilizerActive == "OIS") {
+                        val choices = controller.stabilizerChoices
+                        if (!locked && choices.isNotEmpty()) update(s.copy(stabilizer = choices[(choices.indexOf(s.stabilizer) + 1) % choices.size]))
+                    })
+                    if (mode == CamMode.PHOTO || mode == CamMode.PORTRAIT) add(Option(Icons.Default.Grain, "NOISE", s.noise.label, s.noise != NoiseMode.OFF) {
+                        if (!locked) update(s.copy(noise = s.noise.next()))
                     })
                     if (!mode.isVideo) {
                         add(Option(Icons.Default.PhoneIphone, "LOOK IP13", onOff(s.iphoneLook), s.iphoneLook) {

@@ -159,9 +159,9 @@ fun fuseExposures(frames: List<Frame>, base: Int = 0): Frame {
  */
 class NightStacker(private val base: Frame, private val ghostThreshold: Int = 40) {
     private val n = base.width * base.height
-    private val r = IntArray(n) { (base.pixels[it] shr 16) and 0xff }
-    private val g = IntArray(n) { (base.pixels[it] shr 8) and 0xff }
-    private val b = IntArray(n) { base.pixels[it] and 0xff }
+    private val r = ShortArray(n) { ((base.pixels[it] shr 16) and 0xff).toShort() }
+    private val g = ShortArray(n) { ((base.pixels[it] shr 8) and 0xff).toShort() }
+    private val b = ShortArray(n) { (base.pixels[it] and 0xff).toShort() }
     private val count = ByteArray(n) { 1 }
 
     fun add(f: Frame) {
@@ -178,9 +178,9 @@ class NightStacker(private val base: Frame, private val ghostThreshold: Int = 40
                 val i = y * w + x
                 val p = f.pixels[sy * w + sx]
                 if (abs(luma(p) - luma(base.pixels[i])) > ghostThreshold) continue
-                r[i] += (p shr 16) and 0xff
-                g[i] += (p shr 8) and 0xff
-                b[i] += p and 0xff
+                r[i] = (r[i] + ((p shr 16) and 0xff)).toShort()
+                g[i] = (g[i] + ((p shr 8) and 0xff)).toShort()
+                b[i] = (b[i] + (p and 0xff)).toShort()
                 count[i]++
             }
         }

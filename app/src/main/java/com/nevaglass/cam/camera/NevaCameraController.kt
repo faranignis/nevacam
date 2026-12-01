@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.MediaStore
@@ -16,7 +18,10 @@ import android.util.Range
 import android.util.Size
 import android.view.Surface
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -30,6 +35,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
 import com.nevaglass.cam.config.*
 import com.nevaglass.cam.core.Aperture
@@ -38,6 +44,9 @@ import com.nevaglass.cam.core.Filter
 import com.nevaglass.cam.core.Geometry
 import com.nevaglass.cam.core.MotionPhoto
 import com.nevaglass.cam.core.NightStacker
+import com.nevaglass.cam.core.NoiseMode
+import com.nevaglass.cam.core.Stabilizer
+import com.nevaglass.cam.core.Stabilizers
 import com.nevaglass.cam.core.fuseExposures
 import kotlinx.coroutines.*
 import java.io.File
@@ -55,6 +64,7 @@ data class BindSpec(
     val videoRes: VideoRes,
     val fps: Int,
     val engine: BokehEngine,
+    val denoise: Boolean,
 )
 
 fun bindSpec(mode: CamMode, front: Boolean, s: Settings) = BindSpec(
@@ -63,6 +73,7 @@ fun bindSpec(mode: CamMode, front: Boolean, s: Settings) = BindSpec(
     videoRes = s.videoRes,
     fps = if (mode == CamMode.CINEMATIC) s.cineFps else s.fps,
     engine = s.engine,
+    denoise = s.noise != NoiseMode.OFF,
 )
 
 class NevaCameraController(private val ctx: Context) {
@@ -78,6 +89,16 @@ class NevaCameraController(private val ctx: Context) {
     private var ev = 0f
     private var rotation = Surface.ROTATION_0
     private var frontCamera = false
+
+    private var eisModes = IntArray(0)
+    private var oisModes = IntArray(0)
+    private var stabilizer = Stabilizer.AUTO
+    private var videoMode = false
+
+    /** Pilihan stabilizer yang didukung kamera aktif; kosong bila tidak ada. */
+    var stabilizerChoices by mutableStateOf<List<Stabilizer>>(emptyList()); private set
+    /** Stabilizer yang sedang diminta ke kamera: EIS, OIS, Mati, atau Tak didukung. */
+    var stabilizerActive by mutableStateOf("Tak didukung"); private set
 
     val focus = FocusState()
     var ready by mutableStateOf(false); private set
@@ -96,17 +117,19 @@ class NevaCameraController(private val ctx: Context) {
 
     private fun parse(s: String?): Size? = s?.let { runCatching { Size.parseSize(it) }.getOrNull() }
 
+    private fun <T> characteristic(p: ProcessCameraProvider, selector: CameraSelector, key: CameraCharacteristics.Key<T>): T? =
+        selector.filter(p.availableCameraInfos).firstOrNull()
+            ?.let { Camera2CameraInfo.from(it).getCameraCharacteristic(key) }
+
     private fun querySizes(p: ProcessCameraProvider, selector: CameraSelector): List<Size> {
-        val info = selector.filter(p.availableCameraInfos).firstOrNull() ?: return emptyList()
-        val map = Camera2CameraInfo.from(info)
-            .getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return emptyList()
+        val map = characteristic(p, selector, CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return emptyList()
         val all = (map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() +
             map.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()).distinct()
         return all.filter { abs(it.width * 3 - it.height * 4) <= it.width / 20 && it.width >= 1600 }
             .sortedByDescending { it.width.toLong() * it.height }
     }
 
-    private fun photoCapture(spec: BindSpec): ImageCapture {
+    private fun photoCapture(spec: BindSpec, highQualityNoise: Boolean): ImageCapture {
         // Live memakai foto sekitar 12 MP agar bisa jalan bersamaan dengan perekaman klip.
         val wanted = if (spec.live) Size(4000, 3000) else parse(spec.resolution)
         val selector = ResolutionSelector.Builder()
@@ -117,7 +140,12 @@ class NevaCameraController(private val ctx: Context) {
             )
         // Membuka mode sensor resolusi tinggi yang normalnya disembunyikan demi kecepatan.
         if (!spec.live) selector.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
-        return ImageCapture.Builder()
+        val builder = ImageCapture.Builder()
+        // Minta pengurangan noise kualitas tertinggi dari prosesor gambar HP.
+        if (highQualityNoise) Camera2Interop.Extender(builder).setCaptureRequestOption(
+            CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+        )
+        return builder
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setResolutionSelector(selector.build())
             .setJpegQuality(97)
@@ -147,6 +175,13 @@ class NevaCameraController(private val ctx: Context) {
             val p = provider()
             val selector = if (spec.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             resolutions = querySizes(p, selector)
+            eisModes = characteristic(p, selector, CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
+            oisModes = characteristic(p, selector, CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
+            stabilizerChoices = Stabilizers.choices(eisModes, oisModes)
+            videoMode = spec.mode.isVideo
+            val highQualityNoise = spec.denoise && characteristic(
+                p, selector, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
+            )?.contains(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true
             frontCamera = spec.front
             p.unbindAll()
             releaseEffect()
@@ -160,7 +195,7 @@ class NevaCameraController(private val ctx: Context) {
                 .build().also { it.setSurfaceProvider(view.surfaceProvider) }
 
             val cases = mutableListOf<UseCase>(preview)
-            if (!spec.mode.isVideo) imageCapture = photoCapture(spec).also { cases += it }
+            if (!spec.mode.isVideo) imageCapture = photoCapture(spec, highQualityNoise).also { cases += it }
             if (spec.mode.isVideo || spec.live) videoCapture = video(spec).also { cases += it }
 
             val effectTargets = when (spec.mode) {
@@ -201,6 +236,7 @@ class NevaCameraController(private val ctx: Context) {
             ready = true
             setFlash(flash)
             setEv(ev)
+            applyStabilizer()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -227,6 +263,26 @@ class NevaCameraController(private val ctx: Context) {
             imageCapture?.targetRotation = r
             videoCapture?.targetRotation = r
         }
+    }
+
+    fun setStabilizer(choice: Stabilizer) {
+        stabilizer = choice
+        applyStabilizer()
+    }
+
+    private fun applyStabilizer() {
+        val control = camera?.cameraControl ?: return
+        val result = Stabilizers.resolve(stabilizer, videoMode, eisModes, oisModes)
+        stabilizerActive = result.active
+        val options = CaptureRequestOptions.Builder()
+        result.videoMode?.let { options.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, it) }
+        result.ois?.let {
+            options.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (it) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
+        }
+        Camera2CameraControl.from(control).setCaptureRequestOptions(options.build())
     }
 
     fun setZoom(ratio: Float) { camera?.cameraControl?.setZoomRatio(ratio.coerceIn(minZoom, maxZoom)) }
@@ -294,12 +350,7 @@ class NevaCameraController(private val ctx: Context) {
                 repeat(6) { progress("Mode malam ${it + 1}/6, tahan diam"); files += capture(ic) }
                 progress("Menggabungkan…")
                 return withContext(Dispatchers.Default) {
-                    fun frame(f: File) = PhotoProcessor.load(f, aspect, screenRatio, MERGE_PIXELS).let { b ->
-                        PhotoProcessor.toFrame(b).also { b.recycle() }
-                    }
-                    val stack = NightStacker(frame(files[0]))
-                    for (i in 1 until files.size) stack.add(frame(files[i]))
-                    finish(PhotoProcessor.toBitmap(stack.result()), s, files[0], shotInfo)
+                    finish(merge(files, aspect, screenRatio, lift = 0.25f), s, files[0], shotInfo)
                 }
             }
             if (!portrait && s.hdr && evMax > evMin) {
@@ -323,15 +374,27 @@ class NevaCameraController(private val ctx: Context) {
                 }
             }
             val shot = capture(ic).also { files += it }
+            // Cahaya redup (ISO tinggi): ambil jepretan tambahan lalu rata-ratakan untuk menekan noise.
+            val count = noiseFrames(shot, s.noise)
+            for (i in 2..count) {
+                progress("Mengurangi noise $i/$count, tahan diam")
+                files += capture(ic)
+            }
+            if (count > 1) progress("Menggabungkan…")
             return withContext(Dispatchers.Default) {
-                val untouched = !portrait && !s.iphoneLook && s.filter == Filter.ASLI && s.format == PhotoFormat.JPG && aspect == Aspect.R4_3
+                val untouched = count == 1 && !portrait && !s.iphoneLook && s.filter == Filter.ASLI && s.format == PhotoFormat.JPG && aspect == Aspect.R4_3
                 if (untouched) {
                     // Simpan byte asli: resolusi penuh dan EXIF utuh.
                     MediaSaver.saveJpeg(ctx, { out -> shot.inputStream().use { it.copyTo(out) } }) { f ->
                         if (s.iphoneExif) ExifWriter.write(f, shot, shotInfo, reencoded = false)
                     }
                 } else {
-                    val bmp = PhotoProcessor.load(shot, aspect, screenRatio)
+                    val merged = if (count == 1) null else try {
+                        merge(files, aspect, screenRatio, lift = 0f)
+                    } catch (e: OutOfMemoryError) {
+                        null // memori tidak cukup: pakai satu jepretan saja
+                    }
+                    val bmp = merged ?: PhotoProcessor.load(shot, aspect, screenRatio)
                     if (portrait) {
                         progress("Membuat bokeh…")
                         // Foto bisa landscape sementara fokus diukur pada preview potret.
@@ -344,6 +407,22 @@ class NevaCameraController(private val ctx: Context) {
         } finally {
             files.forEach { it.delete() }
         }
+    }
+
+    private fun noiseFrames(shot: File, mode: NoiseMode): Int {
+        val exif = ExifInterface(shot)
+        val iso = exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)
+        val flashFired = exif.getAttributeInt(ExifInterface.TAG_FLASH, 0) and 1 == 1
+        return mode.frames(iso, flashFired)
+    }
+
+    private fun merge(files: List<File>, aspect: Aspect, screenRatio: Float, lift: Float): Bitmap {
+        fun frame(f: File) = PhotoProcessor.load(f, aspect, screenRatio, MERGE_PIXELS).let { b ->
+            PhotoProcessor.toFrame(b).also { b.recycle() }
+        }
+        val stack = NightStacker(frame(files[0]))
+        for (i in 1 until files.size) stack.add(frame(files[i]))
+        return PhotoProcessor.toBitmap(stack.result(lift))
     }
 
     /** Preview kamera depan tercermin, sedangkan foto tersimpan tidak. */

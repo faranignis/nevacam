@@ -10,6 +10,7 @@ import com.nevaglass.cam.core.Filter
 import com.nevaglass.cam.core.Frame
 import com.nevaglass.cam.core.IPhoneLook
 import java.io.File
+import kotlin.math.sqrt
 
 object PhotoProcessor {
     /**
@@ -19,11 +20,13 @@ object PhotoProcessor {
     fun load(file: File, aspect: Aspect, screenRatio: Float, maxPixels: Long = Long.MAX_VALUE): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
+        // Perkecil dengan kelipatan 2 dulu, sisanya diskalakan saat decode agar mendekati batas.
+        val pixels = bounds.outWidth.toLong() * bounds.outHeight
         var sample = 1
-        while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight / sample) > maxPixels) sample *= 2
+        while (pixels / (4L * sample * sample) >= maxPixels) sample *= 2
         while (true) {
             try {
-                return decode(file, aspect, screenRatio, sample)
+                return decode(file, aspect, screenRatio, sample, sqrt(minOf(1.0, maxPixels.toDouble() * sample * sample / pixels)))
             } catch (e: OutOfMemoryError) {
                 if (sample >= 8) throw e
                 sample *= 2
@@ -31,8 +34,16 @@ object PhotoProcessor {
         }
     }
 
-    private fun decode(file: File, aspect: Aspect, screenRatio: Float, sample: Int): Bitmap {
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true }
+    private fun decode(file: File, aspect: Aspect, screenRatio: Float, sample: Int, scale: Double): Bitmap {
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inMutable = true
+            if (scale < 0.999) {
+                inScaled = true
+                inDensity = 10_000
+                inTargetDensity = (scale * 10_000).toInt()
+            }
+        }
         val src = BitmapFactory.decodeFile(file.absolutePath, opts) ?: error("gagal membaca foto")
         val exif = ExifInterface(file)
         val m = Matrix()

@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.content.Context
 import com.nevaglass.cam.core.Aspect
 import com.nevaglass.cam.core.Filter
+import com.nevaglass.cam.core.NoiseMode
+import com.nevaglass.cam.core.Stabilizer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -39,6 +41,8 @@ data class Settings(
     val engine: BokehEngine = BokehEngine.LITE,
     val faceTrack: Boolean = true,
     val grid: Boolean = true,
+    val stabilizer: Stabilizer = Stabilizer.AUTO,
+    val noise: NoiseMode = NoiseMode.AUTO,
     /** Warna dan tone mirip iPhone 13 pada foto. */
     val iphoneLook: Boolean = true,
     /** Tulis EXIF kamera iPhone 13 (hanya JPG). */
