@@ -3,7 +3,6 @@ package com.nevaglass.cam.ui
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,18 +16,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nevaglass.cam.config.CamMode
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 private val ID = Locale("id", "ID")
 fun decimal(v: Float): String = String.format(ID, "%.1f", v).removeSuffix(",0")
@@ -100,49 +95,6 @@ fun SliderCard(
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = IosYellow, inactiveTrackColor = Color.White.copy(0.25f)),
         )
         footer()
-    }
-}
-
-/** Carousel mode ala iPhone: mode aktif selalu di tengah; ketuk atau geser untuk pindah. */
-@Composable
-fun ModeCarousel(mode: CamMode, enabled: Boolean, modifier: Modifier, onMode: (CamMode) -> Unit) {
-    val item = 104.dp
-    val current by rememberUpdatedState(mode)
-    val pick by rememberUpdatedState(onMode)
-    BoxWithConstraints(
-        modifier.height(56.dp).liquidGlass().clipToBounds().pointerInput(enabled) {
-            var total = 0f
-            detectHorizontalDragGestures(
-                onDragStart = { total = 0f },
-                onDragEnd = {
-                    if (enabled && abs(total) > 40f) {
-                        val steps = (abs(total) / (item.toPx() * 0.7f)).roundToInt().coerceAtLeast(1)
-                        val next = current.ordinal + if (total < 0) steps else -steps
-                        pick(CamMode.entries[next.coerceIn(0, CamMode.entries.lastIndex)])
-                    }
-                },
-            ) { change, dx -> change.consume(); total += dx }
-        }
-    ) {
-        val offset by animateDpAsState((maxWidth - item) / 2 - item * mode.ordinal, label = "mode")
-        Row(
-            Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset(x = offset).fillMaxHeight(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CamMode.entries.forEach { m ->
-                val sel = m == mode
-                Box(
-                    Modifier.width(item).height(46.dp).clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(if (sel) 0.2f else 0f)).tap(enabled) { onMode(m) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        m.label, color = if (sel) IosYellow else Color.White, fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 1
-                    )
-                }
-            }
-        }
     }
 }
 

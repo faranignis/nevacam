@@ -154,4 +154,14 @@ class CoreTest {
         assertEquals(1, NoiseMode.MAX.frames(3200, true))
         assertEquals(1, NoiseMode.OFF.frames(3200, false))
     }
+
+    @Test fun dockMengikutiLebarLabel() {
+        val d = DockLayout(floatArrayOf(100f, 60f, 80f), 20f)
+        assertArrayEquals(floatArrayOf(0f, 100f, 190f), d.centers, 1e-4f)
+        assertEquals(0, d.nearest(-500f))
+        assertEquals(1, d.nearest(120f))
+        assertEquals(2, d.nearest(900f))
+        assertEquals(80f, d.widthAt(50f), 1e-4f)
+        assertEquals(80f, d.widthAt(999f), 1e-4f)
+    }
 }

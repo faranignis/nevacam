@@ -380,22 +380,25 @@ fun CameraScreen() {
                     }
                 }
 
-                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(56.dp).clip(CircleShape).background(Color.White.copy(0.12f))
-                            .border(1.dp, Color.White.copy(0.3f), CircleShape)
-                            .tap { openMedia(ctx, s.lastUri) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val t = thumbnail
-                        if (t != null) Image(t.asImageBitmap(), "Galeri", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        else Icon(Icons.Default.PhotoLibrary, "Galeri", tint = Color.White)
-                    }
-                    ModeCarousel(mode, !locked, Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        if (!locked) { mode = it; panel = Panel.NONE }
-                    }
-                    RoundButton(Icons.Default.Cameraswitch, "Ganti kamera", !locked) { front = !front }
-                }
+                ModeDock(
+                    mode, !locked,
+                    onMode = { if (!locked) { mode = it; panel = Panel.NONE } },
+                    leading = {
+                        Box(
+                            Modifier.size(56.dp).clip(CircleShape).background(Color.White.copy(0.12f))
+                                .border(1.dp, Color.White.copy(0.3f), CircleShape)
+                                .tap { openMedia(ctx, s.lastUri) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val t = thumbnail
+                            if (t != null) Image(t.asImageBitmap(), "Galeri", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            else Icon(Icons.Default.PhotoLibrary, "Galeri", tint = Color.White)
+                        }
+                    },
+                    trailing = {
+                        RoundButton(Icons.Default.Cameraswitch, "Ganti kamera", !locked) { front = !front }
+                    },
+                )
             }
 
             // ---------- panel opsi ----------
