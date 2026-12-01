@@ -202,7 +202,7 @@ fun ModeDock(
                     listOf(Color.White.copy(0.55f), Color.White.copy(0.12f), Color.White.copy(0.3f)),
                     startY = lensRect.top, endY = lensRect.bottom
                 ),
-                lensRect.topLeft, Size(lensWidth, lensHeight), corner, Stroke(1.dp.toPx())
+                lensRect.topLeft, Size(lensWidth, lensHeight), corner, style = Stroke(1.dp.toPx())
             )
         }
         Box(Modifier.align(Alignment.CenterStart).padding(start = 18.dp).graphicsLayer { alpha = (1f - press).coerceIn(0f, 1f) }) { leading() }
