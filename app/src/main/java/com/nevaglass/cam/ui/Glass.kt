@@ -91,7 +91,7 @@ fun Modifier.liquidGlass(corner: Dp = 100.dp, selected: Boolean = false): Modifi
             }
             .border(
                 1.dp,
-                Brush.linearGradient(listOf(Color.White.copy(0.75f), Color.White.copy(0.06f), Color.White.copy(0.06f), Color.White.copy(0.45f))),
+                Brush.linearGradient(listOf(Color.White.copy(0.5f), Color.White.copy(0.1f), Color.White.copy(0.08f), Color.White.copy(0.3f))),
                 shape
             )
     }
@@ -145,15 +145,18 @@ float3 look(float2 p) {
   return backdrop.eval(uv * bitmapSize).rgb;
 }
 
+// Spiral 32 titik berbobot Gaussian: blur rata tanpa pola.
 float3 soft(float2 p) {
-  float3 c = look(p) * 2.0;
-  for (int i = 0; i < 8; i++) {
-    float a = float(i) * 0.785398;
-    float2 d = float2(cos(a), sin(a));
-    c += look(p + d * 7.0 * dp);
-    c += look(p + float2(d.y, -d.x) * 14.0 * dp) * 0.5;
+  float3 c = look(p);
+  float total = 1.0;
+  for (int i = 0; i < 32; i++) {
+    float t = (float(i) + 0.5) / 32.0;
+    float a = float(i) * 2.39996;
+    float w = exp(-2.2 * t);
+    c += look(p + float2(cos(a), sin(a)) * sqrt(t) * 22.0 * dp) * w;
+    total += w;
   }
-  return c / 14.0;
+  return c / total;
 }
 
 half4 main(float2 p) {
@@ -163,19 +166,16 @@ half4 main(float2 p) {
   float d = length(max(k, 0.0)) + min(max(k.x, k.y), 0.0) - radius;
   float2 n = (k.x > 0.0 && k.y > 0.0) ? normalize(k) : (k.x > k.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
   n *= sign(q + float2(0.001));
-  float band = min(18.0 * dp, min(halfSize.x, halfSize.y));
-  float edge = 1.0 - clamp(-d / band, 0.0, 1.0);
-  float2 bend = -n * edge * edge * 22.0 * dp;
+  float band = min(22.0 * dp, min(halfSize.x, halfSize.y));
+  float edge = smoothstep(0.0, 1.0, 1.0 - clamp(-d / band, 0.0, 1.0));
+  float2 bend = -n * edge * edge * 14.0 * dp;
   float3 c = soft(p + bend);
-  // Dispersi warna tipis di tepi, seperti kaca sungguhan.
-  c.r = mix(c.r, look(p + bend * 1.35).r, edge * 0.6);
-  c.b = mix(c.b, look(p + bend * 0.65).b, edge * 0.6);
   float l = dot(c, float3(0.213, 0.715, 0.072));
-  c = mix(float3(l), c, 1.45) * 0.86;
+  c = mix(float3(l), c, 1.28) * 0.88;
   c = mix(c, float3(1.0), tint);
-  float rim = smoothstep(-2.5 * dp, 0.0, d);
-  float light = pow(abs(dot(n, normalize(float2(-0.6, -0.8)))), 3.0);
-  c += rim * (0.12 + 0.55 * light);
+  float rim = smoothstep(-4.0 * dp, 0.0, d);
+  float light = pow(abs(dot(n, normalize(float2(-0.6, -0.8)))), 2.0);
+  c += rim * rim * (0.07 + 0.30 * light);
   return half4(half3(clamp(c, 0.0, 1.0)), 1.0);
 }
 """

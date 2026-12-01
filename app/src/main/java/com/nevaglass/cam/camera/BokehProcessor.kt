@@ -27,7 +27,7 @@ import kotlin.math.max
 
 /**
  * Efek bokeh real-time (OpenGL ES 2) yang dipasang ke preview dan perekaman video:
- * frame kamera -> versi kecil -> blur Gaussian -> digabung dengan frame tajam memakai mask fokus.
+ * frame kamera -> versi kecil -> blur cakram -> digabung dengan frame tajam memakai mask fokus.
  */
 class BokehProcessor(private val focus: FocusState, private val tracker: SubjectTracker) : SurfaceProcessor {
     private val thread = HandlerThread("bokeh-gl").apply { start() }
@@ -47,6 +47,7 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
 
     private var down = 0
     private var blur = 0
+    private var disk = 0
     private var compose = 0
     private var maskTex = 0
     private var hasMask = false
@@ -158,6 +159,7 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
         check(EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context))
         down = program(Shaders.VERTEX, Shaders.DOWN)
         blur = program(Shaders.VERTEX_PLAIN, Shaders.BLUR)
+        disk = program(Shaders.VERTEX_PLAIN, Shaders.DISK)
         compose = program(Shaders.VERTEX_COMPOSE, Shaders.COMPOSE)
         maskTex = newTexture(GLES20.GL_TEXTURE_2D)
     }
@@ -190,13 +192,16 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
             analyze()
         }
 
-        // 2) Blur Gaussian terpisah, dua putaran.
-        val step = power * 2.4f
-        repeat(2) { round ->
-            val s = step * (round + 1) * 0.75f
-            blurPass(fboTex[0], fbo[1], s / fbW, 0f)
-            blurPass(fboTex[1], fbo[0], 0f, s / fbH)
-        }
+        // 2) Haluskan sedikit, lalu blur cakram yang mengabaikan piksel subjek.
+        val radius = power * 0.036f * max(fbW, fbH)
+        blurPass(fboTex[0], fbo[1], radius / 10f / fbW, 0f)
+        blurPass(fboTex[1], fbo[0], 0f, radius / 10f / fbH)
+        target(fbo[1])
+        GLES20.glUseProgram(disk)
+        bind(0, GLES20.GL_TEXTURE_2D, fboTex[0], disk, "uTex")
+        uniform(disk, "uStep", radius / fbW, radius / fbH)
+        focusUniforms(disk)
+        quad(disk)
 
         // 3) Gabungkan ke setiap output (preview dan encoder video).
         val inverse = FloatArray(16)
@@ -209,20 +214,24 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
             GLES20.glViewport(0, 0, output.size.width, output.size.height)
             GLES20.glUseProgram(compose)
             bind(0, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex, compose, "uTex")
-            bind(1, GLES20.GL_TEXTURE_2D, fboTex[0], compose, "uBlur")
-            bind(2, GLES20.GL_TEXTURE_2D, maskTex, compose, "uMask")
+            bind(1, GLES20.GL_TEXTURE_2D, fboTex[1], compose, "uBlur")
             matrix(compose, "uTexMatrix", out)
             matrix(compose, "uInverse", inverse)
-            uniform(compose, "uCenter", cx, cy)
-            uniform(compose, "uRadius", rx, ry)
+            focusUniforms(compose)
             uniform(compose, "uPower", power)
-            uniform(compose, "uInvert", invert)
-            uniform(compose, "uUseMask", if (hasMask) 1f else 0f)
             quad(compose)
             EGLExt.eglPresentationTimeANDROID(display, surface, timestamp)
             EGL14.eglSwapBuffers(display, surface)
         }
         EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+    }
+
+    private fun focusUniforms(p: Int) {
+        bind(2, GLES20.GL_TEXTURE_2D, maskTex, p, "uMask")
+        uniform(p, "uCenter", cx, cy)
+        uniform(p, "uRadius", rx, ry)
+        uniform(p, "uInvert", invert)
+        uniform(p, "uUseMask", if (hasMask) 1f else 0f)
     }
 
     private fun analyze() {

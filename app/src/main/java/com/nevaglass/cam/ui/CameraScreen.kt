@@ -52,6 +52,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import com.nevaglass.cam.camera.PendingPhoto
+import com.nevaglass.cam.camera.PhotoQueue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -97,6 +102,9 @@ fun CameraScreen() {
     var recording by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     var busy by remember { mutableStateOf(false) }
+    /** Jepretan cepat yang masih diambil dari kamera. */
+    var inFlight by remember { mutableIntStateOf(0) }
+    val blink = remember { Animatable(0f) }
     var countdown by remember { mutableIntStateOf(0) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panel by remember { mutableStateOf(Panel.NONE) }
@@ -104,6 +112,8 @@ fun CameraScreen() {
     var progress by remember { mutableStateOf<String?>(null) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var seconds by remember { mutableIntStateOf(0) }
+    /** Kemiringan HP dari posisi lurus, -45..45 derajat. */
+    var roll by remember { mutableFloatStateOf(0f) }
     var screenRatio by remember { mutableFloatStateOf(2f) }
     var thumbnail by remember { mutableStateOf<Bitmap?>(null) }
     var previewPos by remember { mutableStateOf(Offset.Zero) }
@@ -131,6 +141,7 @@ fun CameraScreen() {
         val listener = object : OrientationEventListener(ctx) {
             override fun onOrientationChanged(o: Int) {
                 if (o == ORIENTATION_UNKNOWN) return
+                roll = ((o + 45) % 90 - 45).toFloat()
                 controller.setRotation(
                     when (o) {
                         in 45..134 -> Surface.ROTATION_270
@@ -148,7 +159,9 @@ fun CameraScreen() {
     LaunchedEffect(s.flash, controller.ready) { controller.setFlash(s.flash) }
     LaunchedEffect(s.ev, controller.ready) { controller.setEv(s.ev) }
     LaunchedEffect(s.stabilizer, controller.ready) { controller.setStabilizer(s.stabilizer) }
-    LaunchedEffect(s.aperture, s.faceTrack, controller.ready) { controller.setBokeh(s.aperture, s.faceTrack) }
+    LaunchedEffect(s.aperture, s.depth, s.faceTrack, controller.ready) {
+        controller.setBokeh(if (s.depth) s.aperture else Aperture.MAX, s.faceTrack)
+    }
 
     // Preview diberi matriks warna yang sama dengan hasil foto.
     val filter = if (mode.isVideo) Filter.ASLI else s.filter
@@ -178,7 +191,7 @@ fun CameraScreen() {
     LaunchedEffect(recording) { seconds = 0; while (recording) { delay(1000); seconds++ } }
     BackHandler(panel != Panel.NONE) { panel = Panel.NONE }
 
-    val locked = recording || busy
+    val locked = recording || busy || inFlight > 0
 
     fun saved(uri: Uri, text: String) {
         message = text
@@ -191,6 +204,42 @@ fun CameraScreen() {
         // Ketukan kedua saat hitung mundur = batal.
         if (countdown > 0) { job?.cancel(); return }
         if (busy || !controller.ready) return
+        val stillMode = mode == CamMode.PHOTO || mode == CamMode.PORTRAIT
+        if (stillMode && PhotoQueue.pending + inFlight >= PhotoQueue.LIMIT) {
+            message = "Masih menyimpan foto, tunggu sebentar"
+            return
+        }
+        // Satu frame di mode cepat: shutter tidak perlu dikunci, jepretan bisa beruntun.
+        val burst = s.fast && stillMode && s.timer == 0 &&
+            (mode == CamMode.PORTRAIT || (!s.live && !s.night))
+        fun queue(photo: PendingPhoto) = PhotoQueue.submit(photo) { result ->
+            result.fold(
+                { saved(it, "Tersimpan") },
+                { message = if (it is OutOfMemoryError) "Memori tidak cukup, turunkan resolusi" else "Gagal menyimpan: ${it.message?.take(100)}" }
+            )
+        }
+        fun flashScreen() = scope.launch { blink.snapTo(0.8f); blink.animateTo(0f, tween(160)) }
+        if (burst) {
+            if (inFlight >= 3) return
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            flashScreen()
+            val shotMode = mode
+            val settings = s
+            inFlight++
+            scope.launch {
+                try {
+                    queue(controller.takePhoto(shotMode, settings, screenRatio) {})
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = "Gagal: ${e.message?.take(100)}"
+                } finally {
+                    inFlight--
+                }
+            }
+            return
+        }
+        if (inFlight > 0) return
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         busy = true
         job = scope.launch {
@@ -210,7 +259,10 @@ fun CameraScreen() {
                         progress = "● LIVE, tahan diam"
                         saved(controller.takeLive(s, screenRatio), "Live Photo tersimpan")
                     }
-                    else -> saved(controller.takePhoto(shotMode, s, screenRatio) { progress = it }, "Tersimpan")
+                    else -> {
+                        flashScreen()
+                        queue(controller.takePhoto(shotMode, s, screenRatio) { progress = it })
+                    }
                 }
                 Unit
             } catch (e: CancellationException) {
@@ -241,6 +293,7 @@ fun CameraScreen() {
                 else -> s.aspect.value
             }
             val full = viewRatio == null
+            val depthMode = mode == CamMode.PORTRAIT || mode == CamMode.CINEMATIC
             val viewHeight = if (viewRatio == null) maxHeight else minOf(maxWidth * viewRatio, maxHeight)
             val top = if (full) 0.dp else (maxHeight - viewHeight) * 0.3f
             Box(
@@ -274,6 +327,9 @@ fun CameraScreen() {
                             }
                         }
                 )
+                if (depthMode) LevelLine({ roll }, Modifier.fillMaxSize())
+                // Kedip layar sebagai tanda foto diambil.
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = blink.value }.background(Color.Black))
                 DrawCanvas(Modifier.fillMaxSize()) {
                     if (s.grid) for (i in 1..2) {
                         val c = Color.White.copy(0.28f)
@@ -291,7 +347,36 @@ fun CameraScreen() {
             }
 
             // ---------- bar atas ----------
-            Row(
+            if (depthMode) Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 40.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+            ) {
+                fun toggle(p: Panel) { panel = if (panel == p) Panel.NONE else p }
+                TopIcon(
+                    when (s.flash) { FlashMode.OFF -> Icons.Default.FlashOff; FlashMode.AUTO -> Icons.Default.FlashAuto; else -> Icons.Default.FlashOn },
+                    s.flash != FlashMode.OFF
+                ) { update(s.copy(flash = s.flash.next())) }
+                if (mode.isVideo) TopIcon(
+                    Icons.Default.Vibration, controller.stabilizerActive == "EIS" || controller.stabilizerActive == "OIS", !locked
+                ) {
+                    val choices = controller.stabilizerChoices
+                    if (choices.isEmpty()) message = "Stabilizer tidak didukung kamera ini"
+                    else {
+                        val next = choices[(choices.indexOf(s.stabilizer) + 1) % choices.size]
+                        update(s.copy(stabilizer = next))
+                        message = "Stabilizer: ${next.label}"
+                    }
+                }
+                FrameBadge(
+                    if (mode.isVideo) when (s.videoRes) { VideoRes.HD -> "720"; VideoRes.FHD -> "1080"; VideoRes.UHD -> "4K" }
+                    else controller.resolutions.firstOrNull { it.toString() == s.resolution }?.let(::megapixels)?.replace(" ", "") ?: "AUTO"
+                ) { if (!locked) toggle(Panel.RESOLUTION) }
+                FrameBadge(if (mode.isVideo) "9:16" else "4:3") {
+                    message = if (mode.isVideo) "Cinematic memakai rasio 9:16" else "Portrait memakai rasio 4:3"
+                }
+                TopIcon(if (s.timer == 0) Icons.Default.TimerOff else Icons.Default.Timer, s.timer != 0, !locked) { toggle(Panel.TIMER) }
+                TopIcon(Icons.Default.Exposure, s.ev != 0f) { toggle(Panel.EXPOSURE) }
+            } else Row(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
             ) {
@@ -325,6 +410,7 @@ fun CameraScreen() {
                     }
                 }
                 val quality = if (mode.isVideo) "${s.videoRes.label} · ${spec.fps}"
+                else if (s.fast && s.resolution == null) "CEPAT"
                 else controller.resolutions.let { list -> (list.firstOrNull { it.toString() == s.resolution } ?: list.firstOrNull())?.let(::megapixels) ?: "MAX" }
                 Pill(quality, false) { if (!locked) panel = if (panel == Panel.RESOLUTION) Panel.NONE else Panel.RESOLUTION }
             }
@@ -334,7 +420,7 @@ fun CameraScreen() {
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ZoomRow(zoom, controller.minZoom, controller.maxZoom) { zoom = it; controller.setZoom(it) }
+                ZoomRow(zoom, controller.minZoom, controller.maxZoom, plain = depthMode) { zoom = it; controller.setZoom(it) }
                 when (panel) {
                     Panel.EXPOSURE -> SliderCard(
                         "Eksposur (±)", String.format("%+.1f EV", s.ev), s.ev,
@@ -350,22 +436,19 @@ fun CameraScreen() {
                         }
                     } else {
                         val list = controller.resolutions
-                        ChipStrip(list, list.firstOrNull { it.toString() == s.resolution } ?: list.firstOrNull(),
+                        ChipStrip(list, list.firstOrNull { it.toString() == s.resolution } ?: list.firstOrNull().takeIf { !s.fast },
                             { "${megapixels(it)} · ${it.width}×${it.height}" }) {
-                            if (!locked) update(s.copy(resolution = if (it == list.first()) null else it.toString()))
+                            // Ketuk ulang pilihan aktif untuk kembali ke otomatis.
+                            if (!locked) update(s.copy(resolution = if (it.toString() == s.resolution) null else it.toString()))
                         }
                     }
-                    else -> if ((mode == CamMode.CINEMATIC || mode == CamMode.PORTRAIT) && panel == Panel.NONE) {
-                        SliderCard(
-                            "Bukaan lensa (bokeh) · ketuk layar untuk rack focus", Aperture.label(s.aperture),
-                            Aperture.toSlider(s.aperture), 0f..1f,
-                            { update(s.copy(aperture = Aperture.fromSlider(it))) }
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Pill("Mesin ${s.engine.label}", s.engine == BokehEngine.AI) { if (!locked) update(s.copy(engine = s.engine.next())) }
-                                Pill(if (s.faceTrack) "Lacak wajah" else "Fokus manual", s.faceTrack) { update(s.copy(faceTrack = !s.faceTrack)) }
-                            }
-                        }
+                    else -> if (depthMode && panel == Panel.NONE) {
+                        ApertureCard(
+                            Aperture.label(s.aperture), Aperture.toSlider(s.aperture), s.engine.label, s.depth,
+                            onValue = { update(s.copy(aperture = Aperture.fromSlider(it), depth = true)) },
+                            onEngine = { if (!locked) update(s.copy(engine = s.engine.next())) },
+                            onDepth = { update(s.copy(depth = !s.depth)) },
+                        )
                     } else if (panel == Panel.NONE && !mode.isVideo && s.filter != Filter.ASLI) {
                         ChipStrip(Filter.entries, s.filter, { it.label }) { update(s.copy(filter = it)) }
                     }
@@ -373,7 +456,10 @@ fun CameraScreen() {
 
                 Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
                     Box(Modifier.align(Alignment.Center)) {
-                        Shutter(mode, recording, recording || countdown > 0 || (controller.ready && !busy)) { shutter() }
+                        Shutter(mode, recording, recording || countdown > 0 || (controller.ready && !busy), glassRing = depthMode) { shutter() }
+                    }
+                    if (depthMode) Box(Modifier.align(Alignment.CenterStart)) {
+                        PhotoShortcut(!locked) { mode = CamMode.PHOTO; panel = Panel.NONE }
                     }
                     Box(Modifier.align(Alignment.CenterEnd)) {
                         RoundButton(Icons.Default.Apps, "Opsi") { panel = if (panel == Panel.OPTIONS) Panel.NONE else Panel.OPTIONS }
@@ -419,7 +505,7 @@ fun CameraScreen() {
                         add(Option(Icons.Default.Bedtime, "NIGHT MODE", onOff(s.night), s.night) {
                             if (!locked) update(s.copy(night = !s.night, hdr = false, live = false))
                         })
-                        add(Option(Icons.Default.HdrOn, "HDR", if (s.hdr) "3-shot" else "Mati", s.hdr) {
+                        add(Option(Icons.Default.HdrOn, "HDR", if (!s.hdr) "Mati" else if (s.fast) "Instan" else "3-shot", s.hdr) {
                             if (!locked) update(s.copy(hdr = !s.hdr, night = false, live = false))
                         })
                     }
@@ -432,6 +518,9 @@ fun CameraScreen() {
                         val choices = controller.stabilizerChoices
                         if (!locked && choices.isNotEmpty()) update(s.copy(stabilizer = choices[(choices.indexOf(s.stabilizer) + 1) % choices.size]))
                     })
+                    if (mode == CamMode.PHOTO || mode == CamMode.PORTRAIT) add(Option(Icons.Default.Speed, "CEPAT", onOff(s.fast), s.fast) {
+                        if (!locked) update(s.copy(fast = !s.fast))
+                    })
                     if (mode == CamMode.PHOTO || mode == CamMode.PORTRAIT) add(Option(Icons.Default.Grain, "NOISE", s.noise.label, s.noise != NoiseMode.OFF) {
                         if (!locked) update(s.copy(noise = s.noise.next()))
                     })
@@ -443,6 +532,9 @@ fun CameraScreen() {
                             if (!locked) update(s.copy(iphoneExif = !s.iphoneExif))
                         })
                     }
+                    if (mode == CamMode.PORTRAIT || mode == CamMode.CINEMATIC) add(Option(Icons.Default.Face, "LACAK WAJAH", onOff(s.faceTrack), s.faceTrack) {
+                        update(s.copy(faceTrack = !s.faceTrack))
+                    })
                     add(Option(Icons.Default.HighQuality, "RESOLUSI", if (mode.isVideo) s.videoRes.label else "Pilih", false) { if (!locked) panel = Panel.RESOLUTION })
                     add(Option(Icons.Default.GridOn, "GRID", onOff(s.grid), s.grid) { update(s.copy(grid = !s.grid)) })
                     add(Option(Icons.Default.BlurOn, "TAMPILAN", s.tier.label, s.tier == UiTier.PRO) { update(s.copy(tier = s.tier.next())) })
@@ -453,7 +545,7 @@ fun CameraScreen() {
             // ---------- status ----------
             val status = when {
                 recording -> "● %02d:%02d".format(seconds / 60, seconds % 60)
-                else -> progress
+                else -> progress ?: PhotoQueue.pending.takeIf { it > 0 }?.let { "Menyimpan $it foto…" }
             }
             status?.let {
                 Text(
@@ -501,11 +593,11 @@ private fun openMedia(ctx: Context, uri: String?) {
     runCatching { ctx.startActivity(intent) }
 }
 
-/** Salin preview ke bitmap 1/8 ukuran sekitar 12 kali per detik (hanya mode Pro). */
+/** Salin preview ke bitmap 1/6 ukuran hingga sekitar 25 kali per detik (hanya mode Pro). */
 private suspend fun captureBackdrop(
     view: PreviewView, filter: Filter, position: () -> Offset, out: MutableState<Backdrop?>,
 ) {
-    val div = 8
+    val div = 6
     val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         if (filter != Filter.ASLI) colorFilter = ColorMatrixColorFilter(filter.matrix())
     }
@@ -514,7 +606,7 @@ private suspend fun captureBackdrop(
     var raw: Bitmap? = null
     var i = 0
     while (true) {
-        delay(80)
+        delay(40)
         val texture = (0 until view.childCount).map { view.getChildAt(it) }.filterIsInstance<TextureView>().firstOrNull() ?: continue
         if (!texture.isAvailable || view.width < div || view.height < div || texture.width < div || texture.height < div) continue
         val rw = texture.width / div

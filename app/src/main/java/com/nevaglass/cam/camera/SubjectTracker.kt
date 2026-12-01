@@ -11,6 +11,7 @@ import com.google.mlkit.vision.segmentation.SegmentationMask
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.nevaglass.cam.core.Bokeh
 import com.nevaglass.cam.core.Frame
+import com.nevaglass.cam.core.LensBlur
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -154,7 +155,7 @@ class SubjectTracker(
                 return Bitmap.createScaledBitmap(photo, (photo.width * s).roundToInt().coerceAtLeast(1),
                     (photo.height * s).roundToInt().coerceAtLeast(1), true)
             }
-            val small = scaled(512)
+            val small = scaled(1024)
             var mask: FloatArray? = null
             var mw = small.width
             var mh = small.height
@@ -177,11 +178,19 @@ class SubjectTracker(
                     client.close()
                 }
             }
-            val finalMask = mask ?: Bokeh.ellipseMask(mw, mh, focus.x, focus.y, focus.rx, focus.ry)
-            val soft: Frame = PhotoProcessor.toFrame(small)
-            Bokeh.blur(soft.pixels, soft.width, soft.height, (strength * 10f).roundToInt().coerceAtLeast(1))
+            val frame: Frame = PhotoProcessor.toFrame(small)
+            val found = mask
+            val finalMask = if (found != null) {
+                LensBlur.refine(LensBlur.resize(found, mw, mh, frame.width, frame.height), frame)
+            } else {
+                Bokeh.ellipseMask(frame.width, frame.height, focus.x, focus.y, focus.rx, focus.ry)
+            }
+            // Lantai di bawah titik fokus sedikit lebih tajam; tidak berlaku saat fokus di latar.
+            val floor = if (focus.background) 1f else (focus.y + focus.ry * 0.5f).coerceIn(0.5f, 1f)
+            val radius = strength * max(frame.width, frame.height) * 0.022f
+            val soft = LensBlur.blur(frame, finalMask, radius, floor)
             PhotoProcessor.eachStripe(photo) { px, y0, rows ->
-                Bokeh.compositeRows(px, photo.width, photo.height, y0, rows, soft, finalMask, mw, mh)
+                Bokeh.compositeRows(px, photo.width, photo.height, y0, rows, soft, finalMask, soft.width, soft.height)
             }
         }
     }

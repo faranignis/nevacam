@@ -40,7 +40,11 @@ data class Settings(
     val aperture: Float = 2.8f,
     val engine: BokehEngine = BokehEngine.LITE,
     val faceTrack: Boolean = true,
+    /** Efek kedalaman (bokeh) di Portrait dan Cinematic. */
+    val depth: Boolean = true,
     val grid: Boolean = true,
+    /** Jepret cepat: tanpa jeda shutter bila HP mendukung, satu frame, diolah di latar belakang. */
+    val fast: Boolean = true,
     val stabilizer: Stabilizer = Stabilizer.AUTO,
     val noise: NoiseMode = NoiseMode.AUTO,
     /** Warna dan tone mirip iPhone 13 pada foto. */

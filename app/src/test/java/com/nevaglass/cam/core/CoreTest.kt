@@ -164,4 +164,48 @@ class CoreTest {
         assertEquals(80f, d.widthAt(50f), 1e-4f)
         assertEquals(80f, d.widthAt(999f), 1e-4f)
     }
+
+    @Test fun denoiseMeratakanBintikTapiMenjagaTepi() {
+        val w = 16
+        val h = 8
+        fun gray(v: Int) = (0xff shl 24) or (v shl 16) or (v shl 8) or v
+        val src = IntArray(w * h) { gray((if (it % w < 8) 60 else 200) + if ((it % w + it / w) % 2 == 0) 4 else -4) }
+        val out = IntArray(w * h)
+        Denoise.rows(src, w, h, 0, h, out, 1f)
+        assertTrue(abs((out[3 * w + 3] and 0xff) - 60) < 3)
+        assertTrue((out[3 * w + 7] and 0xff) < 75)
+        assertTrue((out[3 * w + 8] and 0xff) > 185)
+    }
+
+    @Test fun kekuatanDenoiseMengikutiIso() {
+        assertEquals(0f, Denoise.strength(NoiseMode.AUTO, 100, false), 0f)
+        assertEquals(1f, Denoise.strength(NoiseMode.AUTO, 3200, false), 1e-4f)
+        assertEquals(0f, Denoise.strength(NoiseMode.OFF, 3200, false), 0f)
+        assertTrue(Denoise.strength(NoiseMode.MAX, 100, false) >= 0.7f)
+    }
+
+    @Test fun hdrInstanMengangkatGelapDanMeredamTerang() {
+        fun run(v: Int): Int {
+            val p = (0xff shl 24) or (v shl 16) or (v shl 8) or v
+            val tone = LocalTone(Frame(8, 8, IntArray(64) { p }))
+            val px = IntArray(64) { p }
+            tone.apply(px, 8, 8, 0, 8)
+            return px[27] and 0xff
+        }
+        assertTrue(run(40) > 52)
+        assertTrue(run(240) < 225)
+        assertEquals(0, run(0))
+        assertEquals(135, run(135))
+    }
+
+    @Test fun lensBlurTidakMerembeskanWarnaSubjek() {
+        val w = 40
+        val h = 40
+        val subject = { i: Int -> i % w in 10..29 && i / w in 10..29 }
+        val src = Frame(w, h, IntArray(w * h) { if (subject(it)) 0xffff0000.toInt() else 0xff0000ff.toInt() })
+        val mask = FloatArray(w * h) { if (subject(it)) 1f else 0f }
+        val out = LensBlur.blur(src, mask, 8f)
+        assertEquals(src.pixels[20 * w + 20], out.pixels[20 * w + 20])
+        assertTrue(((out.pixels[20 * w + 7] shr 16) and 0xff) < 20)
+    }
 }

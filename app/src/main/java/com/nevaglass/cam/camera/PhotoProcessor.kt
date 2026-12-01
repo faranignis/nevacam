@@ -6,10 +6,14 @@ import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
 import com.nevaglass.cam.core.Aspect
 import com.nevaglass.cam.core.ColorMath
+import com.nevaglass.cam.core.Denoise
+import com.nevaglass.cam.core.LocalTone
 import com.nevaglass.cam.core.Filter
 import com.nevaglass.cam.core.Frame
 import com.nevaglass.cam.core.IPhoneLook
 import java.io.File
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 object PhotoProcessor {
@@ -67,6 +71,38 @@ object PhotoProcessor {
     }
 
     fun applyLook(bmp: Bitmap) = eachStripe(bmp) { px, _, rows -> IPhoneLook.apply(px, rows * bmp.width) }
+
+    fun denoise(bmp: Bitmap, strength: Float) {
+        if (strength <= 0f) return
+        val w = bmp.width
+        val h = bmp.height
+        val stripe = 128
+        val m = Denoise.MARGIN
+        val window = IntArray(w * (stripe + 2 * m))
+        val out = IntArray(w * stripe)
+        val carry = IntArray(w * m) // baris asli di atas potongan, sebelum tertimpa
+        var y = 0
+        while (y < h) {
+            val rows = minOf(stripe, h - y)
+            val above = minOf(m, y)
+            val below = minOf(m, h - y - rows)
+            if (above > 0) System.arraycopy(carry, 0, window, 0, above * w)
+            bmp.getPixels(window, above * w, w, 0, y, w, rows + below)
+            if (rows >= m) System.arraycopy(window, (above + rows - m) * w, carry, 0, m * w)
+            Denoise.rows(window, w, above + rows + below, above, rows, out, strength)
+            bmp.setPixels(out, 0, w, 0, y, w, rows)
+            y += rows
+        }
+    }
+
+    fun toneHdr(bmp: Bitmap) {
+        val s = 96f / max(bmp.width, bmp.height)
+        val small = Bitmap.createScaledBitmap(bmp, (bmp.width * s).roundToInt().coerceAtLeast(1),
+            (bmp.height * s).roundToInt().coerceAtLeast(1), true)
+        val tone = LocalTone(toFrame(small))
+        if (small !== bmp) small.recycle()
+        eachStripe(bmp) { px, y0, rows -> tone.apply(px, bmp.width, bmp.height, y0, rows) }
+    }
 
     inline fun eachStripe(bmp: Bitmap, block: (px: IntArray, y0: Int, rows: Int) -> Unit) {
         val stripe = 256

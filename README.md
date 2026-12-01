@@ -13,6 +13,7 @@ Kotlin · Jetpack Compose · CameraX · OpenGL ES · ML Kit · minSdk 29 (Androi
 | EXIF iPhone 13 | Make, Model, dan lensa iPhone 13 pada JPG; ISO, shutter, dan waktu tetap nilai asli; tag Software "NevaCam" (bisa dimatikan) |
 | Stabilizer (Video, Cinematic) | Auto, EIS, OIS, atau Mati sesuai dukungan kamera; Auto memakai EIS bila ada, kalau tidak OIS. Foto memakai OIS bila ada |
 | Pengurangan noise | Mode NR kualitas tinggi dari HP; Photo dan Portrait menggabungkan 4 atau 6 jepretan saat ISO tinggi (Auto), 6 jepretan (Maks), maksimal sekitar 13 MP |
+| Jepret cepat | Aktif sejak awal: zero shutter lag bila didukung, jepretan beruntun, pengolahan di latar belakang. Resolusi normal sensor kecuali dipilih sendiri. HDR dan pengurangan noise diolah dari satu frame; matikan untuk HDR 3-shot dan penggabungan multi-frame |
 | Eksposur ± | Slider EV sesuai rentang sensor |
 | HDR | 3 jepretan beda eksposur, disejajarkan lalu digabung (exposure fusion) |
 | Night mode | 6 jepretan ditumpuk untuk mengurangi noise |

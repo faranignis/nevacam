@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -40,7 +39,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nevaglass.cam.config.CamMode
-import com.nevaglass.cam.config.UiTier
 import com.nevaglass.cam.core.DockLayout
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -61,7 +59,6 @@ fun ModeDock(
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val haptic = LocalHapticFeedback.current
-    val pro = LocalGlass.current.tier == UiTier.PRO
     val scope = rememberCoroutineScope()
 
     val style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, color = Color.White)
@@ -181,19 +178,6 @@ fun ModeDock(
             // Teks di dalam lensa: kuning dan sedikit membesar.
             clipPath(lens) {
                 scale(1.04f + 0.1f * p, middle) { words(IosYellow) }
-                // Pro: semburat warna di tepi lensa saat bergerak, seperti pembiasan kaca.
-                if (pro && p > 0.01f) {
-                    val edge = 14.dp.toPx()
-                    val split = 3.dp.toPx() * p
-                    listOf(lensRect.left, lensRect.right - edge).forEach { from ->
-                        clipRect(from, lensRect.top, from + edge, lensRect.bottom) {
-                            scale(1.04f + 0.22f * p, middle) {
-                                words(IosRed, -split, 0.7f * p)
-                                words(Color(0xFF34C759), split, 0.7f * p)
-                            }
-                        }
-                    }
-                }
             }
 
             // Garis tepi lensa: lebih terang di atas.

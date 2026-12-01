@@ -37,7 +37,7 @@ fun RoundButton(icon: ImageVector, label: String, enabled: Boolean = true, onCli
 }
 
 @Composable
-fun ZoomRow(zoom: Float, min: Float, max: Float, onZoom: (Float) -> Unit) {
+fun ZoomRow(zoom: Float, min: Float, max: Float, plain: Boolean = false, onZoom: (Float) -> Unit) {
     val stops = buildList {
         if (min < 0.95f) add(min)
         listOf(1f, 2f, 3f, 5f).forEach { if (it == 1f || it <= max + 0.01f) add(it) }
@@ -48,7 +48,7 @@ fun ZoomRow(zoom: Float, min: Float, max: Float, onZoom: (Float) -> Unit) {
             val sel = s == nearest
             Box(
                 Modifier.padding(horizontal = 4.dp).size(if (sel) 42.dp else 36.dp).clip(CircleShape)
-                    .background(Color.Black.copy(if (sel) 0.55f else 0.22f)).tap { onZoom(s) },
+                    .background(Color.Black.copy(if (plain) 0f else if (sel) 0.55f else 0.22f)).tap { onZoom(s) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -99,11 +99,15 @@ fun SliderCard(
 }
 
 @Composable
-fun Shutter(mode: CamMode, recording: Boolean, enabled: Boolean, onClick: () -> Unit) {
+fun Shutter(mode: CamMode, recording: Boolean, enabled: Boolean, glassRing: Boolean = false, onClick: () -> Unit) {
     val inner by animateDpAsState(if (recording) 32.dp else 64.dp, label = "inner")
     val corner by animateDpAsState(if (recording) 8.dp else 32.dp, label = "corner")
     Box(
-        Modifier.size(82.dp).jellyTap(enabled, onClick).border(4.dp, Color.White.copy(if (enabled) 0.9f else 0.35f), CircleShape),
+        Modifier.size(82.dp).jellyTap(enabled, onClick).then(
+            // Portrait dan Cinematic: cincin kaca gelap tebal; mode lain: cincin putih.
+            if (glassRing) Modifier.clip(CircleShape).background(Color.Black.copy(0.38f)).border(1.dp, Color.White.copy(0.35f), CircleShape)
+            else Modifier.border(4.dp, Color.White.copy(if (enabled) 0.9f else 0.35f), CircleShape)
+        ),
         contentAlignment = Alignment.Center
     ) {
         Box(

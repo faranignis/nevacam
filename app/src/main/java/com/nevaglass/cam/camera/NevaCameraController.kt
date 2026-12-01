@@ -40,6 +40,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.nevaglass.cam.config.*
 import com.nevaglass.cam.core.Aperture
 import com.nevaglass.cam.core.Aspect
+import com.nevaglass.cam.core.Denoise
 import com.nevaglass.cam.core.Filter
 import com.nevaglass.cam.core.Geometry
 import com.nevaglass.cam.core.MotionPhoto
@@ -65,6 +66,7 @@ data class BindSpec(
     val fps: Int,
     val engine: BokehEngine,
     val denoise: Boolean,
+    val fast: Boolean,
 )
 
 fun bindSpec(mode: CamMode, front: Boolean, s: Settings) = BindSpec(
@@ -73,7 +75,9 @@ fun bindSpec(mode: CamMode, front: Boolean, s: Settings) = BindSpec(
     videoRes = s.videoRes,
     fps = if (mode == CamMode.CINEMATIC) s.cineFps else s.fps,
     engine = s.engine,
-    denoise = s.noise != NoiseMode.OFF,
+    // Pengurangan noise kualitas tinggi dari HP memperlambat jepretan, jadi dilewati di mode cepat.
+    denoise = !s.fast && s.noise != NoiseMode.OFF,
+    fast = s.fast,
 )
 
 class NevaCameraController(private val ctx: Context) {
@@ -139,16 +143,25 @@ class NevaCameraController(private val ctx: Context) {
                 else ResolutionStrategy(wanted, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
             )
         // Membuka mode sensor resolusi tinggi yang normalnya disembunyikan demi kecepatan.
-        if (!spec.live) selector.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+        // Di mode cepat hanya dipakai bila resolusinya dipilih sendiri.
+        if (!spec.live && (!spec.fast || spec.resolution != null)) {
+            selector.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+        }
+        val captureMode = when {
+            !spec.fast -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+            // Zero shutter lag mengambil frame saat tombol ditekan; CameraX mundur sendiri bila tidak didukung.
+            spec.mode == CamMode.PHOTO && !spec.live && spec.resolution == null -> ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+            else -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+        }
         val builder = ImageCapture.Builder()
         // Minta pengurangan noise kualitas tertinggi dari prosesor gambar HP.
         if (highQualityNoise) Camera2Interop.Extender(builder).setCaptureRequestOption(
             CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
         )
         return builder
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setCaptureMode(captureMode)
             .setResolutionSelector(selector.build())
-            .setJpegQuality(97)
+            .setJpegQuality(if (spec.fast) 95 else 97)
             .setTargetRotation(rotation)
             .build()
     }
@@ -339,21 +352,25 @@ class NevaCameraController(private val ctx: Context) {
         }
     }
 
-    suspend fun takePhoto(mode: CamMode, s: Settings, screenRatio: Float, progress: (String) -> Unit): Uri {
+    /**
+     * Ambil foto dari kamera. Pengolahan dan penyimpanan dikembalikan sebagai [PendingPhoto]
+     * supaya bisa dikerjakan di latar belakang.
+     */
+    suspend fun takePhoto(mode: CamMode, s: Settings, screenRatio: Float, progress: (String) -> Unit): PendingPhoto {
         val ic = imageCapture ?: error("kamera belum siap")
         val files = mutableListOf<File>()
         val shotInfo = currentShot()
+        var handedOver = false
+        fun pending(work: () -> Uri) = PendingPhoto(files, work).also { handedOver = true }
         try {
             val aspect = if (mode == CamMode.PORTRAIT) Aspect.R4_3 else s.aspect
             val portrait = mode == CamMode.PORTRAIT
             if (!portrait && s.night) {
                 repeat(6) { progress("Mode malam ${it + 1}/6, tahan diam"); files += capture(ic) }
-                progress("Menggabungkan…")
-                return withContext(Dispatchers.Default) {
-                    finish(merge(files, aspect, screenRatio, lift = 0.25f), s, files[0], shotInfo)
-                }
+                return pending { finish(merge(files, aspect, screenRatio, lift = 0.25f), s, files[0], shotInfo) }
             }
-            if (!portrait && s.hdr && evMax > evMin) {
+            // Mode cepat tidak memotret tiga kali: HDR-nya diolah dari satu frame di latar belakang.
+            if (!portrait && s.hdr && !s.fast && evMax > evMin) {
                 try {
                     listOf(0f, -1.7f, 1.7f).forEachIndexed { i, offset ->
                         progress("HDR ${i + 1}/3, tahan diam")
@@ -364,8 +381,7 @@ class NevaCameraController(private val ctx: Context) {
                 } finally {
                     setEv(s.ev)
                 }
-                progress("Menggabungkan…")
-                return withContext(Dispatchers.Default) {
+                return pending {
                     val frames = files.map { f ->
                         val b = PhotoProcessor.load(f, aspect, screenRatio, MERGE_PIXELS)
                         PhotoProcessor.toFrame(b).also { b.recycle() }
@@ -375,14 +391,23 @@ class NevaCameraController(private val ctx: Context) {
             }
             val shot = capture(ic).also { files += it }
             // Cahaya redup (ISO tinggi): ambil jepretan tambahan lalu rata-ratakan untuk menekan noise.
-            val count = noiseFrames(shot, s.noise)
+            // Mode cepat tidak menunggu jepretan tambahan: noise ditekan dari satu frame di latar belakang.
+            val exif = ExifInterface(shot)
+            val iso = exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)
+            val flashFired = exif.getAttributeInt(ExifInterface.TAG_FLASH, 0) and 1 == 1
+            val count = if (s.fast) 1 else s.noise.frames(iso, flashFired)
+            val smoothing = if (s.fast) Denoise.strength(s.noise, iso, flashFired) else 0f
+            val toneHdr = s.fast && s.hdr && !portrait
             for (i in 2..count) {
                 progress("Mengurangi noise $i/$count, tahan diam")
                 files += capture(ic)
             }
-            if (count > 1) progress("Menggabungkan…")
-            return withContext(Dispatchers.Default) {
-                val untouched = count == 1 && !portrait && !s.iphoneLook && s.filter == Filter.ASLI && s.format == PhotoFormat.JPG && aspect == Aspect.R4_3
+            // Fokus bokeh dicatat sekarang, sebelum subjek atau pengaturan berubah.
+            val uprightFocus = if (portrait) stillFocus(true) else null
+            val sideFocus = if (portrait) stillFocus(false) else null
+            val strength = focus.strength
+            return pending {
+                val untouched = count == 1 && smoothing == 0f && !toneHdr && !portrait && !s.iphoneLook && s.filter == Filter.ASLI && s.format == PhotoFormat.JPG && aspect == Aspect.R4_3
                 if (untouched) {
                     // Simpan byte asli: resolusi penuh dan EXIF utuh.
                     MediaSaver.saveJpeg(ctx, { out -> shot.inputStream().use { it.copyTo(out) } }) { f ->
@@ -395,25 +420,19 @@ class NevaCameraController(private val ctx: Context) {
                         null // memori tidak cukup: pakai satu jepretan saja
                     }
                     val bmp = merged ?: PhotoProcessor.load(shot, aspect, screenRatio)
-                    if (portrait) {
-                        progress("Membuat bokeh…")
+                    PhotoProcessor.denoise(bmp, smoothing)
+                    if (toneHdr) PhotoProcessor.toneHdr(bmp)
+                    if (uprightFocus != null && sideFocus != null) {
                         // Foto bisa landscape sementara fokus diukur pada preview potret.
-                        val upright = bmp.height >= bmp.width
-                        SubjectTracker.portrait(bmp, stillFocus(upright), focus.strength, s.engine == BokehEngine.AI)
+                        val target = if (bmp.height >= bmp.width) uprightFocus else sideFocus
+                        runBlocking { SubjectTracker.portrait(bmp, target, strength, s.engine == BokehEngine.AI) }
                     }
                     finish(bmp, s, shot, shotInfo)
                 }
             }
         } finally {
-            files.forEach { it.delete() }
+            if (!handedOver) files.forEach { it.delete() }
         }
-    }
-
-    private fun noiseFrames(shot: File, mode: NoiseMode): Int {
-        val exif = ExifInterface(shot)
-        val iso = exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)
-        val flashFired = exif.getAttributeInt(ExifInterface.TAG_FLASH, 0) and 1 == 1
-        return mode.frames(iso, flashFired)
     }
 
     private fun merge(files: List<File>, aspect: Aspect, screenRatio: Float, lift: Float): Bitmap {
