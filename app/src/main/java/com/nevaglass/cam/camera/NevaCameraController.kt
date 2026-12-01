@@ -106,18 +106,19 @@ class NevaCameraController(private val ctx: Context) {
     }
 
     private fun photoCapture(spec: BindSpec): ImageCapture {
-        val wanted = parse(spec.resolution)
+        // Live memakai foto sekitar 12 MP agar bisa jalan bersamaan dengan perekaman klip.
+        val wanted = if (spec.live) Size(4000, 3000) else parse(spec.resolution)
         val selector = ResolutionSelector.Builder()
-            // Membuka mode sensor resolusi tinggi yang normalnya disembunyikan demi kecepatan.
-            .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
             .setResolutionStrategy(
                 if (wanted == null) ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
-                else ResolutionStrategy(wanted, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
-            ).build()
+                else ResolutionStrategy(wanted, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+            )
+        // Membuka mode sensor resolusi tinggi yang normalnya disembunyikan demi kecepatan.
+        if (!spec.live) selector.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
         return ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setResolutionSelector(selector)
+            .setResolutionSelector(selector.build())
             .setJpegQuality(97)
             .setTargetRotation(rotation)
             .build()

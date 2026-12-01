@@ -69,7 +69,10 @@ fun Modifier.liquidGlass(corner: Dp = 100.dp, selected: Boolean = false): Modifi
             .border(0.5.dp, Color.White.copy(0.16f), shape)
     } else {
         var position by remember { mutableStateOf(Offset.Zero) }
-        val shader = remember { if (Build.VERSION.SDK_INT >= 33) GlassShader() else null }
+        val shader = remember {
+            // Bila driver menolak shader, pakai blur sederhana alih-alih crash.
+            if (Build.VERSION.SDK_INT >= 33) runCatching { GlassShader() }.getOrNull() else null
+        }
         this.onGloballyPositioned { position = it.positionInRoot() }
             .shadow(12.dp, shape, ambientColor = Color.Black.copy(0.25f), spotColor = Color.Black.copy(0.35f))
             .clip(shape)
