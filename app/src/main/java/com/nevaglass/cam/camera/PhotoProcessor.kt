@@ -8,6 +8,7 @@ import com.nevaglass.cam.core.Aspect
 import com.nevaglass.cam.core.ColorMath
 import com.nevaglass.cam.core.Filter
 import com.nevaglass.cam.core.Frame
+import com.nevaglass.cam.core.IPhoneLook
 import java.io.File
 
 object PhotoProcessor {
@@ -53,6 +54,8 @@ object PhotoProcessor {
         val m = filter.matrix()
         eachStripe(bmp) { px, _, rows -> ColorMath.apply(px, m, rows * bmp.width) }
     }
+
+    fun applyLook(bmp: Bitmap) = eachStripe(bmp) { px, _, rows -> IPhoneLook.apply(px, rows * bmp.width) }
 
     inline fun eachStripe(bmp: Bitmap, block: (px: IntArray, y0: Int, rows: Int) -> Unit) {
         val stripe = 256

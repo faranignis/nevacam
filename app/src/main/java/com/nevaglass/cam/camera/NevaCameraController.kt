@@ -6,6 +6,7 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.media.MediaMetadataRetriever
@@ -34,11 +35,11 @@ import com.nevaglass.cam.config.*
 import com.nevaglass.cam.core.Aperture
 import com.nevaglass.cam.core.Aspect
 import com.nevaglass.cam.core.Filter
+import com.nevaglass.cam.core.Geometry
 import com.nevaglass.cam.core.MotionPhoto
 import com.nevaglass.cam.core.NightStacker
 import com.nevaglass.cam.core.fuseExposures
 import kotlinx.coroutines.*
-import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -285,6 +286,7 @@ class NevaCameraController(private val ctx: Context) {
     suspend fun takePhoto(mode: CamMode, s: Settings, screenRatio: Float, progress: (String) -> Unit): Uri {
         val ic = imageCapture ?: error("kamera belum siap")
         val files = mutableListOf<File>()
+        val shotInfo = currentShot()
         try {
             val aspect = if (mode == CamMode.PORTRAIT) Aspect.R4_3 else s.aspect
             val portrait = mode == CamMode.PORTRAIT
@@ -297,7 +299,7 @@ class NevaCameraController(private val ctx: Context) {
                     }
                     val stack = NightStacker(frame(files[0]))
                     for (i in 1 until files.size) stack.add(frame(files[i]))
-                    finish(PhotoProcessor.toBitmap(stack.result()), s)
+                    finish(PhotoProcessor.toBitmap(stack.result()), s, files[0], shotInfo)
                 }
             }
             if (!portrait && s.hdr && evMax > evMin) {
@@ -317,16 +319,16 @@ class NevaCameraController(private val ctx: Context) {
                         val b = PhotoProcessor.load(f, aspect, screenRatio, MERGE_PIXELS)
                         PhotoProcessor.toFrame(b).also { b.recycle() }
                     }
-                    finish(PhotoProcessor.toBitmap(fuseExposures(frames)), s)
+                    finish(PhotoProcessor.toBitmap(fuseExposures(frames)), s, files[0], shotInfo)
                 }
             }
             val shot = capture(ic).also { files += it }
             return withContext(Dispatchers.Default) {
-                val untouched = !portrait && s.filter == Filter.ASLI && s.format == PhotoFormat.JPG && aspect == Aspect.R4_3
+                val untouched = !portrait && !s.iphoneLook && s.filter == Filter.ASLI && s.format == PhotoFormat.JPG && aspect == Aspect.R4_3
                 if (untouched) {
                     // Simpan byte asli: resolusi penuh dan EXIF utuh.
-                    MediaSaver.saveImage(ctx, MediaSaver.newName() + ".jpg", "image/jpeg") { out ->
-                        shot.inputStream().use { it.copyTo(out) }
+                    MediaSaver.saveJpeg(ctx, { out -> shot.inputStream().use { it.copyTo(out) } }) { f ->
+                        if (s.iphoneExif) ExifWriter.write(f, shot, shotInfo, reencoded = false)
                     }
                 } else {
                     val bmp = PhotoProcessor.load(shot, aspect, screenRatio)
@@ -336,7 +338,7 @@ class NevaCameraController(private val ctx: Context) {
                         val upright = bmp.height >= bmp.width
                         SubjectTracker.portrait(bmp, stillFocus(upright), focus.strength, s.engine == BokehEngine.AI)
                     }
-                    finish(bmp, s)
+                    finish(bmp, s, shot, shotInfo)
                 }
             }
         } finally {
@@ -355,9 +357,20 @@ class NevaCameraController(private val ctx: Context) {
         }
     }
 
-    private fun finish(bmp: android.graphics.Bitmap, s: Settings): Uri {
+    private fun currentShot() = Shot(frontCamera, camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
+
+    private fun grade(bmp: Bitmap, s: Settings) {
+        if (s.iphoneLook) PhotoProcessor.applyLook(bmp)
         PhotoProcessor.applyFilter(bmp, s.filter)
-        return MediaSaver.saveBitmap(ctx, bmp, s.format).also { bmp.recycle() }
+    }
+
+    private fun finish(bmp: Bitmap, s: Settings, source: File, shot: Shot): Uri {
+        grade(bmp, s)
+        val width = bmp.width
+        val height = bmp.height
+        return MediaSaver.saveBitmap(ctx, bmp, s.format) { f ->
+            if (s.iphoneExif) ExifWriter.write(f, source, shot, reencoded = true, width, height)
+        }.also { bmp.recycle() }
     }
 
     private suspend fun com.google.common.util.concurrent.ListenableFuture<*>.await() {
@@ -406,7 +419,10 @@ class NevaCameraController(private val ctx: Context) {
     suspend fun takeLive(s: Settings, screenRatio: Float): Uri = coroutineScope {
         val vc = videoCapture ?: error("kamera belum siap")
         check(recording == null) { "masih merekam" }
+        val shotInfo = currentShot()
         val clip = File.createTempFile("live", ".mp4", ctx.cacheDir)
+        val framed = File(ctx.cacheDir, clip.nameWithoutExtension + "_framed.mp4")
+        val photo = File.createTempFile("livephoto", ".jpg", ctx.cacheDir)
         var still: File? = null
         val done = CompletableDeferred<Boolean>()
         try {
@@ -418,31 +434,62 @@ class NevaCameraController(private val ctx: Context) {
             delay(1500)
             recording?.stop()
             check(done.await()) { "klip gagal direkam" }
-            withContext(Dispatchers.Default) {
-                val bmp = still?.let { PhotoProcessor.load(it, s.aspect, screenRatio, MERGE_PIXELS) } ?: run {
-                    val mmr = MediaMetadataRetriever()
-                    try {
-                        mmr.setDataSource(clip.absolutePath)
-                        val frame = mmr.getFrameAtTime(1_500_000, MediaMetadataRetriever.OPTION_CLOSEST)
-                            ?: error("tidak ada frame")
-                        frame.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
-                    } finally {
-                        mmr.release()
+
+            // 1) Foto utama, sudah tegak dan dipotong sesuai rasio pilihan.
+            val ratio = withContext(Dispatchers.Default) {
+                val bmp = still?.let { PhotoProcessor.load(it, s.aspect, screenRatio, MERGE_PIXELS) }
+                    ?: frameFromClip(clip, s.aspect, screenRatio)
+                grade(bmp, s)
+                photo.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                // EXIF ditulis sebelum video ditempel, karena menyimpan EXIF akan membuang data di ekor file.
+                if (s.iphoneExif) ExifWriter.write(photo, still, shotInfo, reencoded = true, bmp.width, bmp.height)
+                (bmp.width.toFloat() / bmp.height).also { bmp.recycle() }
+            }
+
+            // 2) Klip dibuat serasio dengan foto agar galeri tidak meregangkannya.
+            try {
+                withTimeout(30_000) { LiveClip.conform(ctx, clip, framed, ratio, s.filter, s.iphoneLook) }
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                withContext(Dispatchers.IO) {
+                    MediaSaver.saveImage(ctx, MediaSaver.newName() + ".jpg", "image/jpeg") { out ->
+                        photo.inputStream().use { it.copyTo(out) }
                     }
                 }
-                PhotoProcessor.applyFilter(bmp, s.filter)
-                val jpeg = ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
-                bmp.recycle()
-                // Motion Photo selalu JPEG, dan namanya harus berakhiran MP.jpg.
+                error("klip tidak bisa diproses, foto disimpan tanpa gerak")
+            }
+
+            // 3) Motion Photo selalu JPEG, dan namanya harus berakhiran MP.jpg.
+            withContext(Dispatchers.IO) {
+                val jpeg = photo.readBytes()
                 MediaSaver.saveImage(ctx, MediaSaver.newName() + ".MP.jpg", "image/jpeg") { out ->
-                    MotionPhoto.write(out, jpeg, clip.length(), 1_500_000) { o -> clip.inputStream().use { it.copyTo(o) } }
+                    MotionPhoto.write(out, jpeg, framed.length(), 1_500_000) { o -> framed.inputStream().use { it.copyTo(o) } }
                 }
             }
         } finally {
             if (!done.isCompleted) recording?.stop()
             clip.delete()
+            framed.delete()
+            photo.delete()
             still?.delete()
         }
+    }
+
+    /** Cadangan untuk HP yang tidak bisa memotret sambil merekam. */
+    private fun frameFromClip(clip: File, aspect: Aspect, screenRatio: Float): Bitmap {
+        val mmr = MediaMetadataRetriever()
+        val frame = try {
+            mmr.setDataSource(clip.absolutePath)
+            mmr.getFrameAtTime(1_500_000, MediaMetadataRetriever.OPTION_CLOSEST) ?: error("tidak ada frame")
+        } finally {
+            mmr.release()
+        }
+        val r = Geometry.centerCrop(frame.width, frame.height, aspect, screenRatio)
+        val cut = Bitmap.createBitmap(frame, r.left, r.top, r.width, r.height)
+        val out = cut.copy(Bitmap.Config.ARGB_8888, true)
+        if (cut !== frame) cut.recycle()
+        frame.recycle()
+        return out
     }
 
     private companion object {

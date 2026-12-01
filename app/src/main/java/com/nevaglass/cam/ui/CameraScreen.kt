@@ -420,6 +420,14 @@ fun CameraScreen() {
                     if (mode == CamMode.PHOTO || mode == CamMode.PORTRAIT) add(Option(Icons.Default.Image, "FORMAT", if (s.format == PhotoFormat.JPG) "JPG" else "HEIF", s.format == PhotoFormat.HEIF) {
                         update(s.copy(format = s.format.next()))
                     })
+                    if (!mode.isVideo) {
+                        add(Option(Icons.Default.PhoneIphone, "LOOK IP13", onOff(s.iphoneLook), s.iphoneLook) {
+                            if (!locked) update(s.copy(iphoneLook = !s.iphoneLook))
+                        })
+                        add(Option(Icons.Default.Info, "EXIF IP13", onOff(s.iphoneExif), s.iphoneExif) {
+                            if (!locked) update(s.copy(iphoneExif = !s.iphoneExif))
+                        })
+                    }
                     add(Option(Icons.Default.HighQuality, "RESOLUSI", if (mode.isVideo) s.videoRes.label else "Pilih", false) { if (!locked) panel = Panel.RESOLUTION })
                     add(Option(Icons.Default.GridOn, "GRID", onOff(s.grid), s.grid) { update(s.copy(grid = !s.grid)) })
                     add(Option(Icons.Default.BlurOn, "TAMPILAN", s.tier.label, s.tier == UiTier.PRO) { update(s.copy(tier = s.tier.next())) })

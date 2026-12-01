@@ -9,6 +9,8 @@ Kotlin · Jetpack Compose · CameraX · OpenGL ES · ML Kit · minSdk 29 (Androi
 | Photo | Resolusi tertinggi yang dibuka HP untuk aplikasi pihak ketiga, bisa dipilih; rasio 4:3, 16:9, 1:1, Full; JPG atau HEIF |
 | Live / Motion Photo | Klip ±3 detik + foto utama di tengah klip, disimpan sebagai satu file Motion Photo (diputar di Google Foto) |
 | Filter | Asli, Hangat, Dingin, Dramatis, Dramatis Dingin, Dramatis Hangat (preview dan hasil memakai matriks yang sama) |
+| Look iPhone 13 | Pendekatan warna dan tone pada foto dan klip Live (bisa dimatikan) |
+| EXIF iPhone 13 | Make, Model, dan lensa iPhone 13 pada JPG; ISO, shutter, dan waktu tetap nilai asli; tag Software "NevaCam" (bisa dimatikan) |
 | Eksposur ± | Slider EV sesuai rentang sensor |
 | HDR | 3 jepretan beda eksposur, disejajarkan lalu digabung (exposure fusion) |
 | Night mode | 6 jepretan ditumpuk untuk mengurangi noise |
@@ -30,10 +32,11 @@ APK debug dari Actions ditandatangani kunci sementara. Bila gagal memperbarui, h
 
 ## Batasan
 - Resolusi 50/108 MP hanya muncul bila pabrikan HP membukanya lewat Camera2.
-- Live Photo mulai merekam saat shutter ditekan (belum ada pre-roll sebelum shutter seperti iPhone). Filter hanya diterapkan pada foto utamanya, bukan klipnya.
+- Live Photo mulai merekam saat shutter ditekan (belum ada pre-roll sebelum shutter seperti iPhone). Klip dipotong ke rasio foto utama dan diberi warna yang sama.
 - HDR, night, dan portrait diproses di HP; hasil multi-frame dibatasi sekitar 13 MP demi memori.
 - Bokeh adalah efek perangkat lunak. Mesin AI hanya mengenali orang; objek lain memakai area fokus elips.
-- Filter warna belum diterapkan pada video.
+- Filter dan look belum diterapkan pada mode Video dan Cinematic, juga tidak tampil di preview untuk look.
+- EXIF iPhone 13 tidak ditulis pada file HEIF.
 - Bukan produk Apple; tampilannya hanya terinspirasi.
 
 ## Struktur

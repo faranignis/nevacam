@@ -40,7 +40,19 @@ object MediaSaver {
         return uri
     }
 
-    fun saveBitmap(ctx: Context, bmp: Bitmap, format: PhotoFormat, quality: Int = 96): Uri {
+    /** Simpan file JPEG; [tag] boleh mengubah salinan sementaranya (misalnya EXIF) sebelum masuk galeri. */
+    fun saveJpeg(ctx: Context, write: (OutputStream) -> Unit, tag: (File) -> Unit): Uri {
+        val tmp = File.createTempFile("neva", ".jpg", ctx.cacheDir)
+        try {
+            tmp.outputStream().use(write)
+            tag(tmp)
+            return saveImage(ctx, newName() + ".jpg", "image/jpeg") { out -> tmp.inputStream().use { it.copyTo(out) } }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    fun saveBitmap(ctx: Context, bmp: Bitmap, format: PhotoFormat, quality: Int = 96, tag: (File) -> Unit = {}): Uri {
         if (format == PhotoFormat.HEIF) {
             val tmp = File.createTempFile("neva", ".heic", ctx.cacheDir)
             try {
@@ -60,6 +72,6 @@ object MediaSaver {
             }
             // HP tanpa encoder HEIF: jatuh ke JPEG.
         }
-        return saveImage(ctx, newName() + ".jpg", "image/jpeg") { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+        return saveJpeg(ctx, { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }, tag)
     }
 }

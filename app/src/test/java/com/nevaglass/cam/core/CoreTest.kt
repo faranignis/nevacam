@@ -114,4 +114,27 @@ class CoreTest {
         assertEquals(CropRect(0, 375, 4000, 2250), Geometry.centerCrop(4000, 3000, Aspect.R16_9, 2f))
         assertEquals(CropRect(0, 0, 3000, 4000), Geometry.centerCrop(3000, 4000, Aspect.R4_3, 2f))
     }
+
+    @Test fun iphoneLensFollowsCameraAndZoom() {
+        assertEquals(26, IPhone13.lens(false, 1f).equiv35mm)
+        assertEquals(52, IPhone13.lens(false, 2f).equiv35mm)
+        assertEquals("2.4", IPhone13.lens(false, 0.6f).fNumber)
+        assertEquals(23, IPhone13.lens(true, 1f).equiv35mm)
+    }
+
+    @Test fun iphoneLookLiftsShadowsRollsOffHighlightsAndKeepsAlpha() {
+        val px = intArrayOf(0xff000000.toInt(), 0xffffffff.toInt())
+        IPhoneLook.apply(px)
+        assertTrue((px[0] and 0xff) > 0)
+        assertTrue((px[1] and 0xff) < 255)
+        assertEquals(0xff, px[1] ushr 24)
+    }
+
+    @Test fun glMatrixKeepsIdentityAndOffset() {
+        val m = floatArrayOf(1f, 0f, 0f, 0f, 51f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)
+        val g = toGlMatrix(m)
+        assertEquals(1f, g[0], 0f)
+        assertEquals(0.2f, g[12], 1e-6f)
+        assertEquals(1f, g[15], 0f)
+    }
 }

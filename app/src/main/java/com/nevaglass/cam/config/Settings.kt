@@ -39,6 +39,10 @@ data class Settings(
     val engine: BokehEngine = BokehEngine.LITE,
     val faceTrack: Boolean = true,
     val grid: Boolean = true,
+    /** Warna dan tone mirip iPhone 13 pada foto. */
+    val iphoneLook: Boolean = true,
+    /** Tulis EXIF kamera iPhone 13 (hanya JPG). */
+    val iphoneExif: Boolean = true,
     val lastUri: String? = null,
 )
 
