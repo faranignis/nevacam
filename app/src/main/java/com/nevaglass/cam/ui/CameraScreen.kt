@@ -68,6 +68,10 @@ import com.nevaglass.cam.core.Aspect
 import com.nevaglass.cam.core.Filter
 import com.nevaglass.cam.core.NoiseMode
 import com.nevaglass.cam.core.Stabilizer
+import com.nevaglass.cam.core.ZoomMath
+import androidx.compose.animation.core.FastOutSlowInEasing
+import kotlin.math.abs
+import kotlin.math.ln
 import kotlinx.coroutines.*
 import androidx.compose.foundation.Canvas as DrawCanvas
 
@@ -192,6 +196,26 @@ fun CameraScreen() {
     BackHandler(panel != Panel.NONE) { panel = Panel.NONE }
 
     val locked = recording || busy || inFlight > 0
+
+    // Zoom halus: peralihan antar lensa meluncur di ranah logaritma, bukan melompat.
+    var zoomJob by remember { mutableStateOf<Job?>(null) }
+    fun setZoomNow(v: Float) {
+        zoom = v.coerceIn(controller.minZoom, controller.maxZoom)
+        controller.setZoom(zoom)
+    }
+    fun cancelGlide() { zoomJob?.cancel(); zoomJob = null }
+    fun glideZoom(target: Float) {
+        cancelGlide()
+        val to = target.coerceIn(controller.minZoom, controller.maxZoom)
+        val from = zoom
+        if (abs(ln(to / from)) < 0.005f) { setZoomNow(to); return }
+        zoomJob = scope.launch {
+            Animatable(0f).animateTo(1f, tween(ZoomMath.glideMillis(from, to), easing = FastOutSlowInEasing)) {
+                setZoomNow(ZoomMath.interpolate(from, to, value))
+            }
+        }
+    }
+    var showNotice by remember { mutableStateOf(!store.noticeSeen()) }
 
     fun saved(uri: Uri, text: String) {
         message = text
@@ -320,10 +344,7 @@ fun CameraScreen() {
                         }
                         .pointerInput(Unit) {
                             detectTransformGestures { _, _, change, _ ->
-                                if (change != 1f) {
-                                    zoom = (zoom * change).coerceIn(controller.minZoom, controller.maxZoom)
-                                    controller.setZoom(zoom)
-                                }
+                                if (change != 1f) { cancelGlide(); setZoomNow(zoom * change) }
                             }
                         }
                 )
@@ -420,7 +441,10 @@ fun CameraScreen() {
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ZoomRow(zoom, controller.minZoom, controller.maxZoom, plain = depthMode) { zoom = it; controller.setZoom(it) }
+                ZoomControl(
+                    { zoom }, controller.minZoom, controller.maxZoom, plain = depthMode,
+                    onTouch = { cancelGlide() }, onSet = { setZoomNow(it) }, onGlide = { glideZoom(it) }
+                )
                 when (panel) {
                     Panel.EXPOSURE -> SliderCard(
                         "Eksposur (±)", String.format("%+.1f EV", s.ev), s.ev,
@@ -568,6 +592,7 @@ fun CameraScreen() {
             if (!granted) {
                 Box(Modifier.align(Alignment.Center)) { Pill("Izinkan akses kamera", true) { permissions.launch(wanted) } }
             }
+            if (showNotice && granted) OfficialNotice { showNotice = false; store.markNoticeSeen() }
         }
     }
 }

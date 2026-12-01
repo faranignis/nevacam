@@ -36,30 +36,6 @@ fun RoundButton(icon: ImageVector, label: String, enabled: Boolean = true, onCli
     ) { Icon(icon, label, tint = Color.White, modifier = Modifier.size(26.dp)) }
 }
 
-@Composable
-fun ZoomRow(zoom: Float, min: Float, max: Float, plain: Boolean = false, onZoom: (Float) -> Unit) {
-    val stops = buildList {
-        if (min < 0.95f) add(min)
-        listOf(1f, 2f, 3f, 5f).forEach { if (it == 1f || it <= max + 0.01f) add(it) }
-    }
-    val nearest = stops.minByOrNull { abs(it - zoom) } ?: 1f
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        stops.forEach { s ->
-            val sel = s == nearest
-            Box(
-                Modifier.padding(horizontal = 4.dp).size(if (sel) 42.dp else 36.dp).clip(CircleShape)
-                    .background(Color.Black.copy(if (plain) 0f else if (sel) 0.55f else 0.22f)).tap { onZoom(s) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (sel) decimal(zoom) + "×" else decimal(s),
-                    color = if (sel) IosYellow else Color.White, fontSize = if (sel) 14.sp else 13.sp, fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-}
-
 /** Deretan pilihan geser di dalam satu kapsul kaca (filter, rasio, timer, resolusi). */
 @Composable
 fun <T> ChipStrip(items: List<T>, selected: T?, label: (T) -> String, onPick: (T) -> Unit) {

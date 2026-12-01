@@ -208,4 +208,39 @@ class CoreTest {
         assertEquals(src.pixels[20 * w + 20], out.pixels[20 * w + 20])
         assertTrue(((out.pixels[20 * w + 7] shr 16) and 0xff) < 20)
     }
+
+    @Test fun roda_zoomGeserKananMenurunkanZoom() {
+        assertTrue(ZoomMath.scrub(2f, 50f, 150f, 0.5f, 10f) < 2f)
+        assertTrue(ZoomMath.scrub(2f, -50f, 150f, 0.5f, 10f) > 2f)
+        assertEquals(10f, ZoomMath.scrub(9f, -9999f, 150f, 0.5f, 10f), 1e-4f)
+    }
+
+    @Test fun roda_sudutNolDiZoomSaatIni() {
+        assertEquals(0f, ZoomMath.angle(2.4f, 2.4f), 1e-6f)
+        assertTrue(ZoomMath.angle(5f, 2f) > 0f && ZoomMath.angle(1f, 2f) < 0f)
+    }
+
+    @Test fun roda_interpolasiGeometris() {
+        assertEquals(1f, ZoomMath.interpolate(1f, 4f, 0f), 1e-5f)
+        assertEquals(4f, ZoomMath.interpolate(1f, 4f, 1f), 1e-4f)
+        assertEquals(2f, ZoomMath.interpolate(1f, 4f, 0.5f), 1e-4f)
+    }
+
+    @Test fun roda_lamaMeluncurTerbatas() {
+        assertEquals(260, ZoomMath.glideMillis(1f, 1.001f))
+        assertEquals(720, ZoomMath.glideMillis(0.5f, 10f))
+    }
+
+    @Test fun roda_garisMemuatTitikLensa() {
+        val t = ZoomMath.ticks(0.5f, 5f)
+        listOf(0.5f, 1f, 2f, 3f, 5f).forEach { s -> assertTrue("hilang $s", t.any { abs(it.zoom - s) < 1e-3f && it.major }) }
+        assertEquals(0.5f, t.first().zoom, 1e-3f)
+        assertTrue(t.last().zoom <= 5.001f)
+    }
+
+    @Test fun roda_menempelKeLensa() {
+        val stops = listOf(0.5f, 1f, 2f)
+        assertEquals(2f, ZoomMath.snap(2.05f, stops), 1e-6f)
+        assertEquals(1.5f, ZoomMath.snap(1.5f, stops), 1e-6f)
+    }
 }

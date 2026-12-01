@@ -74,5 +74,9 @@ class SettingsStore(context: Context) {
         return if (strong) Settings(tier = UiTier.PRO, engine = BokehEngine.AI) else Settings()
     }
 
-    private companion object { const val KEY = "settings" }
+    /** Pemberitahuan resmi hanya ditampilkan sekali setelah pemasangan. */
+    fun noticeSeen(): Boolean = prefs.getBoolean(NOTICE, false)
+    fun markNoticeSeen() { prefs.edit().putBoolean(NOTICE, true).apply() }
+
+    private companion object { const val KEY = "settings"; const val NOTICE = "notice_seen" }
 }
