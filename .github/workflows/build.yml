@@ -1,6 +1,7 @@
 name: Build NevaCam APK
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -12,9 +13,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract nevacam.zip
-        run: unzip -q nevacam.zip
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -24,18 +22,18 @@ jobs:
         with:
           gradle-version: 8.9
 
-      - name: Build debug APK
-        working-directory: nevacam
-        run: gradle assembleDebug --stacktrace
+      - name: Unit test dan build APK
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: nevacam-debug-apk
-          path: nevacam/app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Publish APK to Releases
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.${{ github.run_number }}
+          tag_name: v0.2.${{ github.run_number }}
           name: NevaCam build ${{ github.run_number }}
-          files: nevacam/app/build/outputs/apk/debug/app-debug.apk
+          files: app/build/outputs/apk/debug/app-debug.apk
