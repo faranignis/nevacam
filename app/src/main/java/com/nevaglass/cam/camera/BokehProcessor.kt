@@ -54,11 +54,10 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
     private var analyzing = false
     private var lastAnalysis = 0L
 
-    // Pengaman: bila hasil blur jauh lebih gelap dari frame asli (bug GPU tertentu), efek dimatikan sendiri.
+    // Pengaman kecerahan: hasil akhir diukur terhadap frame asli dan digandakan bila lebih gelap (bug GPU tertentu).
     private var sourceLuma = -1f
     private var lastLumaCheck = 0L
-    private var darkStreak = 0
-    private var bypass = false
+    private var gain = 1f
 
     private var fbW = 0
     private var fbH = 0
@@ -210,16 +209,28 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
         focusUniforms(disk)
         quad(disk)
 
+        val inverse = FloatArray(16)
+        Matrix.invertM(inverse, 0, st, 0)
         if (now - lastLumaCheck > 400) {
             lastLumaCheck = now
-            val blurred = meanLuma()
-            if (sourceLuma > 0.08f && blurred < sourceLuma * 0.45f) darkStreak++ else darkStreak = 0
-            if (darkStreak >= 5 && !bypass) { bypass = true; Log.w(TAG, "blur terlalu gelap, efek dimatikan") }
+            // Gambar hasil akhir ke framebuffer kecil, ukur kecerahannya, lalu bandingkan dengan frame asli.
+            target(fbo[0])
+            GLES20.glUseProgram(compose)
+            bind(0, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex, compose, "uTex")
+            bind(1, GLES20.GL_TEXTURE_2D, fboTex[1], compose, "uBlur")
+            matrix(compose, "uTexMatrix", st)
+            matrix(compose, "uInverse", inverse)
+            focusUniforms(compose)
+            uniform(compose, "uPower", power)
+            uniform(compose, "uGain", 1f)
+            quad(compose)
+            val out = meanLuma()
+            val want = if (out > 0.02f && sourceLuma > 0.05f) (sourceLuma / out).coerceIn(1f, 3f) else 1f
+            gain += (want - gain) * 0.5f
+            if (gain > 1.15f) Log.w(TAG, "hasil lebih gelap dari sumber, gain=$gain")
         }
 
         // 3) Gabungkan ke setiap output (preview dan encoder video).
-        val inverse = FloatArray(16)
-        Matrix.invertM(inverse, 0, st, 0)
         val out = FloatArray(16)
         for ((output, surface) in outputs) {
             if (!EGL14.eglMakeCurrent(display, surface, surface, context)) continue
@@ -232,7 +243,8 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
             matrix(compose, "uTexMatrix", out)
             matrix(compose, "uInverse", inverse)
             focusUniforms(compose)
-            uniform(compose, "uPower", if (bypass) 0f else power)
+            uniform(compose, "uPower", power)
+            uniform(compose, "uGain", gain)
             quad(compose)
             EGLExt.eglPresentationTimeANDROID(display, surface, timestamp)
             EGL14.eglSwapBuffers(display, surface)

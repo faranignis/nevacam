@@ -197,7 +197,8 @@ class NevaCameraController(private val ctx: Context) {
             .build()
         val b = VideoCapture.Builder(recorder).setTargetRotation(rotation)
         Camera2Interop.Extender(b).physical()
-        if (!spec.live) b.setTargetFrameRate(Range(spec.fps, spec.fps))
+        // Cinematic 24 fps: rentang 24-30 agar AE tidak terkunci pada eksposur pendek dan hasilnya tidak gelap.
+        if (!spec.live) b.setTargetFrameRate(Range(spec.fps, if (spec.mode == CamMode.CINEMATIC) 30 else spec.fps))
         return b.build()
     }
 

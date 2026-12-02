@@ -122,6 +122,7 @@ precision mediump float;
 uniform samplerExternalOES uTex;
 uniform sampler2D uBlur;
 uniform float uPower;
+uniform float uGain;
 varying vec2 vUv;
 varying vec2 vSmall;
 """ + SHARPNESS + """
@@ -130,7 +131,7 @@ void main() {
   float amount = (1.0 - sharp) * smoothstep(0.0, 0.12, uPower);
   vec3 a = texture2D(uTex, vUv).rgb;
   vec3 b = texture2D(uBlur, vSmall).rgb;
-  gl_FragColor = vec4(mix(a, b, amount), 1.0);
+  gl_FragColor = vec4(min(mix(a, b, amount) * uGain, vec3(1.0)), 1.0);
 }
 """
 }
