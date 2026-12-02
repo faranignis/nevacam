@@ -13,13 +13,26 @@ android {
         applicationId = "com.nevaglass.cam"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8.0"
+        versionCode = 9
+        versionName = "0.9.0"
+    }
+
+    // Kunci tanda tangan tetap: APK dari build mana pun bisa dipasang sebagai update di atas yang lama.
+    // Nilai bisa ditimpa lewat variabel lingkungan bila kunci dipindah ke GitHub Secrets.
+    signingConfigs {
+        create("nevacam") {
+            storeFile = file(System.getenv("NEVACAM_KEYSTORE") ?: "nevacam.jks")
+            storePassword = System.getenv("NEVACAM_STORE_PASSWORD") ?: "d9472782edb9f6d82031e573"
+            keyAlias = "nevacam"
+            keyPassword = System.getenv("NEVACAM_KEY_PASSWORD") ?: "d9472782edb9f6d82031e573"
+        }
     }
 
     buildTypes {
+        debug { signingConfig = signingConfigs.getByName("nevacam") }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("nevacam")
         }
     }
     compileOptions {

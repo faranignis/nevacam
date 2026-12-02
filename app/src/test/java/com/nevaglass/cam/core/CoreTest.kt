@@ -243,4 +243,37 @@ class CoreTest {
         assertEquals(2f, ZoomMath.snap(2.05f, stops), 1e-6f)
         assertEquals(1.5f, ZoomMath.snap(1.5f, stops), 1e-6f)
     }
+
+    @Test fun versi_membandingkanBenar() {
+        assertTrue(Versions.isNewer("v0.8.1", "0.8.0"))
+        assertTrue(Versions.isNewer("1.0", "0.9.9"))
+        assertTrue(!Versions.isNewer("v0.8.0", "0.8.0"))
+        assertTrue(!Versions.isNewer("v0.2.10", "0.8.0"))
+        assertTrue(!Versions.isNewer("abc", "0.8.0"))
+        assertTrue(Versions.isNewer("v0.10.0", "0.9.0"))
+    }
+
+    @Test fun lensa_ultrawideDipilihDanDihitungRasionya() {
+        val main = LensCam("0", Lenses.equivalent(5.6f, 9.6f, 7.2f))
+        val uw = LensCam("2", Lenses.equivalent(2.2f, 6.4f, 4.8f))
+        val tele = LensCam("3", 70f)
+        val u = Lenses.pickUltra(main, listOf(main, tele, uw))!!
+        assertEquals("2", u.cam.id)
+        assertTrue(u.ratio in 0.4f..0.7f)
+        assertEquals(null, Lenses.pickUltra(main, listOf(tele)))
+    }
+
+    @Test fun lensa_pindahDenganHisteresis() {
+        assertTrue(Lenses.shouldUseUltra(0.7f, false))
+        assertTrue(!Lenses.shouldUseUltra(1.1f, true))
+        assertTrue(Lenses.shouldUseUltra(1.0f, true))
+        assertTrue(!Lenses.shouldUseUltra(1.0f, false))
+    }
+
+    @Test fun lensa_zoomBawaanDiUltrawide() {
+        val u = UltraWide(LensCam("2", 13f), 0.5f)
+        assertEquals(1f, Lenses.nativeZoom(0.5f, u, true), 1e-6f)
+        assertEquals(1.6f, Lenses.nativeZoom(0.8f, u, true), 1e-5f)
+        assertEquals(2f, Lenses.nativeZoom(2f, u, false), 1e-6f)
+    }
 }

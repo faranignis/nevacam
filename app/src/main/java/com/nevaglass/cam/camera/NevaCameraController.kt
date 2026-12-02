@@ -11,6 +11,7 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.os.Build
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.MediaStore
@@ -43,6 +44,9 @@ import com.nevaglass.cam.core.Aspect
 import com.nevaglass.cam.core.Denoise
 import com.nevaglass.cam.core.Filter
 import com.nevaglass.cam.core.Geometry
+import com.nevaglass.cam.core.LensCam
+import com.nevaglass.cam.core.Lenses
+import com.nevaglass.cam.core.UltraWide
 import com.nevaglass.cam.core.MotionPhoto
 import com.nevaglass.cam.core.NightStacker
 import com.nevaglass.cam.core.NoiseMode
@@ -107,6 +111,17 @@ class NevaCameraController(private val ctx: Context) {
     val focus = FocusState()
     var ready by mutableStateOf(false); private set
     var problem by mutableStateOf<String?>(null); private set
+    /** Ultrawide terpisah (bila HP menampilkannya sebagai kamera sendiri); null bila tidak ada / sudah di zoom < 1. */
+    private var ultra: UltraWide? = null
+    private var onUltra = false
+    private var switching = false
+    private var pendingZoom = 1f
+    private var switchJob: Job? = null
+    private var last: LastBind? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private class LastBind(val owner: LifecycleOwner, val view: PreviewView, val spec: BindSpec, val face: Boolean)
+    /** Nama lensa aktif untuk ditampilkan: "Ultrawide" atau "Utama". */
+    var lensName by mutableStateOf("Utama"); private set
     var minZoom by mutableFloatStateOf(1f); private set
     var maxZoom by mutableFloatStateOf(1f); private set
     var evMin by mutableFloatStateOf(0f); private set
@@ -181,13 +196,52 @@ class NevaCameraController(private val ctx: Context) {
         return b.build()
     }
 
+    private fun byId(id: String) = CameraSelector.Builder()
+        .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+        .addCameraFilter { infos -> infos.filter { Camera2CameraInfo.from(it).cameraId == id } }
+        .build()
+
+    private fun lensOf(info: CameraInfo): LensCam? = runCatching {
+        val c = Camera2CameraInfo.from(info)
+        val focal = c.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: return null
+        val size = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+        LensCam(c.cameraId, Lenses.equivalent(focal, size.width, size.height))
+    }.getOrNull()
+
+    /** Cari ultrawide terpisah, kecuali kamera utama sudah bisa zoom di bawah 1× sendiri. */
+    private fun detectUltra(p: ProcessCameraProvider): UltraWide? {
+        val backs = CameraSelector.DEFAULT_BACK_CAMERA.filter(p.availableCameraInfos)
+        val mainInfo = backs.firstOrNull() ?: return null
+        val nativeMin = if (Build.VERSION.SDK_INT >= 30)
+            Camera2CameraInfo.from(mainInfo).getCameraCharacteristic(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.lower else null
+        if (nativeMin != null && nativeMin < 0.95f) return null
+        val main = lensOf(mainInfo) ?: return null
+        return Lenses.pickUltra(main, backs.drop(1).mapNotNull { lensOf(it) })
+    }
+
     suspend fun bind(owner: LifecycleOwner, view: PreviewView, spec: BindSpec, faceTrack: Boolean) {
+        switchJob?.cancel()
+        switching = false
+        bindLens(owner, view, spec, faceTrack, false)
+    }
+
+    private suspend fun bindLens(owner: LifecycleOwner, view: PreviewView, spec: BindSpec, faceTrack: Boolean, useUltra: Boolean) {
         ready = false
         problem = null
         try {
             val p = provider()
-            val selector = if (spec.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-            resolutions = querySizes(p, selector)
+            last = LastBind(owner, view, spec, faceTrack)
+            if (!useUltra) { ultra = if (spec.front) null else detectUltra(p); onUltra = false }
+            val ultraCam = ultra?.takeIf { useUltra }
+            onUltra = ultraCam != null
+            lensName = if (onUltra) "Ultrawide" else "Utama"
+            val selector = when {
+                spec.front -> CameraSelector.DEFAULT_FRONT_CAMERA
+                ultraCam != null -> byId(ultraCam.cam.id)
+                else -> CameraSelector.DEFAULT_BACK_CAMERA
+            }
+            // Daftar resolusi tetap milik kamera utama agar pilihan tidak berubah saat pindah lensa.
+            if (!useUltra) resolutions = querySizes(p, selector)
             eisModes = characteristic(p, selector, CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
             oisModes = characteristic(p, selector, CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
             stabilizerChoices = Stabilizers.choices(eisModes, oisModes)
@@ -240,7 +294,14 @@ class NevaCameraController(private val ctx: Context) {
                 imageCapture = null
                 p.bindToLifecycle(owner, selector, group(cases))
             }
-            camera?.cameraInfo?.zoomState?.value?.let { minZoom = it.minZoomRatio; maxZoom = it.maxZoomRatio }
+            camera?.cameraInfo?.zoomState?.value?.let {
+                val u = ultra
+                if (u != null) {
+                    // Rentang tampilan gabungan: ultrawide (mis. 0,5×) sampai zoom maksimum kamera utama.
+                    minZoom = u.ratio
+                    if (!onUltra) maxZoom = it.maxZoomRatio
+                } else { minZoom = it.minZoomRatio; maxZoom = it.maxZoomRatio }
+            }
             camera?.cameraInfo?.exposureState?.let { s ->
                 val step = s.exposureCompensationStep.toFloat()
                 evMin = s.exposureCompensationRange.lower * step
@@ -265,6 +326,7 @@ class NevaCameraController(private val ctx: Context) {
     }
 
     fun release() {
+        switchJob?.cancel()
         recording?.stop()
         provider?.unbindAll()
         releaseEffect()
@@ -298,7 +360,26 @@ class NevaCameraController(private val ctx: Context) {
         Camera2CameraControl.from(control).setCaptureRequestOptions(options.build())
     }
 
-    fun setZoom(ratio: Float) { camera?.cameraControl?.setZoomRatio(ratio.coerceIn(minZoom, maxZoom)) }
+    fun setZoom(ratio: Float) {
+        var z = ratio.coerceIn(minZoom, maxZoom)
+        val u = ultra
+        if (u == null) { camera?.cameraControl?.setZoomRatio(z); return }
+        // Sedang merekam: pindah lensa akan memutus rekaman, jadi tetap di lensa yang sedang dipakai.
+        if (recording != null) z = if (onUltra) minOf(z, 0.99f) else maxOf(z, 1f)
+        pendingZoom = z
+        if (switching) return
+        val want = Lenses.shouldUseUltra(z, onUltra)
+        if (want == onUltra) { camera?.cameraControl?.setZoomRatio(Lenses.nativeZoom(z, u, onUltra)); return }
+        val l = last ?: return
+        switching = true
+        switchJob?.cancel()
+        switchJob = scope.launch {
+            try {
+                bindLens(l.owner, l.view, l.spec, l.face, want)
+                camera?.cameraControl?.setZoomRatio(Lenses.nativeZoom(pendingZoom, u, onUltra))
+            } finally { switching = false }
+        }
+    }
 
     private fun evIndex(stops: Float): Int? {
         val s = camera?.cameraInfo?.exposureState ?: return null

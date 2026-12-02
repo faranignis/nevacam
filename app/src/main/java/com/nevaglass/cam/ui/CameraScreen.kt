@@ -216,6 +216,8 @@ fun CameraScreen() {
         }
     }
     var showNotice by remember { mutableStateOf(!store.noticeSeen()) }
+    var showSettings by remember { mutableStateOf(false) }
+    BackHandler(showSettings) { showSettings = false }
 
     fun saved(uri: Uri, text: String) {
         message = text
@@ -562,6 +564,7 @@ fun CameraScreen() {
                     add(Option(Icons.Default.HighQuality, "RESOLUSI", if (mode.isVideo) s.videoRes.label else "Pilih", false) { if (!locked) panel = Panel.RESOLUTION })
                     add(Option(Icons.Default.GridOn, "GRID", onOff(s.grid), s.grid) { update(s.copy(grid = !s.grid)) })
                     add(Option(Icons.Default.BlurOn, "TAMPILAN", s.tier.label, s.tier == UiTier.PRO) { update(s.copy(tier = s.tier.next())) })
+                    add(Option(Icons.Default.Settings, "PENGATURAN", "Developer · Update", false) { panel = Panel.NONE; showSettings = true })
                 }
                 OptionsSheet(options, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { panel = Panel.NONE }
             }
@@ -592,6 +595,7 @@ fun CameraScreen() {
             if (!granted) {
                 Box(Modifier.align(Alignment.Center)) { Pill("Izinkan akses kamera", true) { permissions.launch(wanted) } }
             }
+            if (showSettings) SettingsScreen { showSettings = false }
             if (showNotice && granted) OfficialNotice { showNotice = false; store.markNoticeSeen() }
         }
     }

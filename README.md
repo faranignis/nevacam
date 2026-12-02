@@ -20,7 +20,7 @@ Kotlin · Jetpack Compose · CameraX · OpenGL ES · ML Kit · minSdk 29 (Androi
 | Portrait | Preview bokeh langsung; foto diburamkan latarnya, f/1.4 sampai f/16 |
 | Cinematic | Bokeh ikut terekam di video, ketuk layar untuk rack focus, lacak wajah, mesin AI (segmentasi orang) atau Lite |
 | Video | HD / FHD / 4K, 24 / 30 / 60 fps |
-| Lainnya | Zoom roda melingkar yang mulus antar lensa (0,6× sampai 5× sesuai HP), pemberitahuan resmi sekali tampil, timer 3/5/10 detik, flash, grid |
+| Lainnya | Lensa ultrawide otomatis (Foto, Video, Live, Cinematic), menu Pengaturan (kartu developer + cek update), Zoom roda melingkar yang mulus antar lensa (0,6× sampai 5× sesuai HP), pemberitahuan resmi sekali tampil, timer 3/5/10 detik, flash, grid |
 | Tampilan Lite | Kaca tipis tanpa blur dan tanpa animasi pegas |
 | Tampilan Pro | Blur latar, pembiasan tepi dan dispersi warna (Android 13+), blur sederhana di Android 10 sampai 12 |
 
