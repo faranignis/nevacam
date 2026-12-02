@@ -54,6 +54,12 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
     private var analyzing = false
     private var lastAnalysis = 0L
 
+    // Pengaman: bila hasil blur jauh lebih gelap dari frame asli (bug GPU tertentu), efek dimatikan sendiri.
+    private var sourceLuma = -1f
+    private var lastLumaCheck = 0L
+    private var darkStreak = 0
+    private var bypass = false
+
     private var fbW = 0
     private var fbH = 0
     private val fbo = IntArray(2)
@@ -187,6 +193,7 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
         matrix(down, "uTexMatrix", st)
         quad(down)
         val now = System.currentTimeMillis()
+        if (now - lastLumaCheck > 400) sourceLuma = meanLuma()
         if (!analyzing && now - lastAnalysis > 110) {
             lastAnalysis = now
             analyze()
@@ -203,6 +210,13 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
         focusUniforms(disk)
         quad(disk)
 
+        if (now - lastLumaCheck > 400) {
+            lastLumaCheck = now
+            val blurred = meanLuma()
+            if (sourceLuma > 0.08f && blurred < sourceLuma * 0.45f) darkStreak++ else darkStreak = 0
+            if (darkStreak >= 5 && !bypass) { bypass = true; Log.w(TAG, "blur terlalu gelap, efek dimatikan") }
+        }
+
         // 3) Gabungkan ke setiap output (preview dan encoder video).
         val inverse = FloatArray(16)
         Matrix.invertM(inverse, 0, st, 0)
@@ -218,12 +232,27 @@ class BokehProcessor(private val focus: FocusState, private val tracker: Subject
             matrix(compose, "uTexMatrix", out)
             matrix(compose, "uInverse", inverse)
             focusUniforms(compose)
-            uniform(compose, "uPower", power)
+            uniform(compose, "uPower", if (bypass) 0f else power)
             quad(compose)
             EGLExt.eglPresentationTimeANDROID(display, surface, timestamp)
             EGL14.eglSwapBuffers(display, surface)
         }
         EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+    }
+
+    /** Rata-rata kecerahan (0..1) dari framebuffer yang sedang aktif, sampel jarang. */
+    private fun meanLuma(): Float {
+        val buf = ByteBuffer.allocateDirect(fbW * fbH * 4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, fbW, fbH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        var sum = 0L
+        var n = 0
+        var i = 0
+        while (i + 2 < buf.capacity()) {
+            sum += (buf.get(i).toInt() and 0xff) * 3 + (buf.get(i + 1).toInt() and 0xff) * 6 + (buf.get(i + 2).toInt() and 0xff)
+            n++
+            i += 4 * 37
+        }
+        return if (n == 0) 0f else sum / (n * 10f * 255f)
     }
 
     private fun focusUniforms(p: Int) {

@@ -25,14 +25,22 @@ void main() {
 
     const val DOWN = """
 #extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform samplerExternalOES uTex;
 varying vec2 vUv;
 void main() { gl_FragColor = texture2D(uTex, vUv); }
 """
 
     const val BLUR = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTex;
 uniform vec2 uStep;
 varying vec2 vUv;
@@ -62,7 +70,11 @@ float sharpness(vec2 p) {
 
     /** Blur cakram: bulatan cahaya seperti lensa, tanpa warna subjek merembes ke latar. */
     const val DISK = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTex;
 uniform vec2 uStep;
 varying vec2 vUv;
@@ -102,7 +114,11 @@ void main() {
 
     const val COMPOSE = """
 #extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform samplerExternalOES uTex;
 uniform sampler2D uBlur;
 uniform float uPower;

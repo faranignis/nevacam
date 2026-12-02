@@ -35,6 +35,8 @@ data class Settings(
     /** Resolusi foto "LEBARxTINGGI" (sensor); null = tertinggi yang tersedia. */
     val resolution: String? = null,
     val videoRes: VideoRes = VideoRes.FHD,
+    /** Efek bokeh GL di Cinematic; matikan bila video hasilnya bermasalah di HP tertentu. */
+    val videoBokeh: Boolean = true,
     val fps: Int = 30,
     val cineFps: Int = 24,
     val aperture: Float = 2.8f,

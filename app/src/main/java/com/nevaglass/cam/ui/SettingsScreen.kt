@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
 
 /** Layar Pengaturan: kartu developer dan menu pembaruan. */
 @Composable
-fun SettingsScreen(onClose: () -> Unit) {
+fun SettingsScreen(lensReport: String, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val info = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }.getOrNull() }
@@ -71,6 +71,15 @@ fun SettingsScreen(onClose: () -> Unit) {
                 InfoRow("Dibuat bersama", "Claude")
                 Spacer(Modifier.height(14.dp))
                 ActionButton("Buka halaman proyek") { open(REPO_URL) }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // ---------- info kamera ----------
+            SettingsCard {
+                Text("Info lensa", color = IosYellow, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text(lensReport, color = Color.White.copy(0.8f), fontSize = 12.sp, lineHeight = 17.sp)
             }
 
             Spacer(Modifier.height(16.dp))

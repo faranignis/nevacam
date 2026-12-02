@@ -558,6 +558,9 @@ fun CameraScreen() {
                             if (!locked) update(s.copy(iphoneExif = !s.iphoneExif))
                         })
                     }
+                    if (mode == CamMode.CINEMATIC) add(Option(Icons.Default.BlurOn, "BOKEH VIDEO", onOff(s.videoBokeh), s.videoBokeh) {
+                        if (!locked) update(s.copy(videoBokeh = !s.videoBokeh))
+                    })
                     if (mode == CamMode.PORTRAIT || mode == CamMode.CINEMATIC) add(Option(Icons.Default.Face, "LACAK WAJAH", onOff(s.faceTrack), s.faceTrack) {
                         update(s.copy(faceTrack = !s.faceTrack))
                     })
@@ -595,7 +598,7 @@ fun CameraScreen() {
             if (!granted) {
                 Box(Modifier.align(Alignment.Center)) { Pill("Izinkan akses kamera", true) { permissions.launch(wanted) } }
             }
-            if (showSettings) SettingsScreen { showSettings = false }
+            if (showSettings) SettingsScreen(controller.lensReport) { showSettings = false }
             if (showNotice && granted) OfficialNotice { showNotice = false; store.markNoticeSeen() }
         }
     }

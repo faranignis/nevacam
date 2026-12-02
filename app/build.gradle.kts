@@ -13,8 +13,8 @@ android {
         applicationId = "com.nevaglass.cam"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.9.1"
     }
 
     // Kunci tanda tangan tetap: APK dari build mana pun bisa dipasang sebagai update di atas yang lama.

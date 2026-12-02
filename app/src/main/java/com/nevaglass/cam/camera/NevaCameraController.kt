@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
@@ -71,6 +72,7 @@ data class BindSpec(
     val engine: BokehEngine,
     val denoise: Boolean,
     val fast: Boolean,
+    val videoBokeh: Boolean = true,
 )
 
 fun bindSpec(mode: CamMode, front: Boolean, s: Settings) = BindSpec(
@@ -82,6 +84,7 @@ fun bindSpec(mode: CamMode, front: Boolean, s: Settings) = BindSpec(
     // Pengurangan noise kualitas tinggi dari HP memperlambat jepretan, jadi dilewati di mode cepat.
     denoise = !s.fast && s.noise != NoiseMode.OFF,
     fast = s.fast,
+    videoBokeh = s.videoBokeh,
 )
 
 class NevaCameraController(private val ctx: Context) {
@@ -169,6 +172,7 @@ class NevaCameraController(private val ctx: Context) {
             else -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
         }
         val builder = ImageCapture.Builder()
+        Camera2Interop.Extender(builder).physical()
         // Minta pengurangan noise kualitas tertinggi dari prosesor gambar HP.
         if (highQualityNoise) Camera2Interop.Extender(builder).setCaptureRequestOption(
             CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
@@ -192,6 +196,7 @@ class NevaCameraController(private val ctx: Context) {
             .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q)))
             .build()
         val b = VideoCapture.Builder(recorder).setTargetRotation(rotation)
+        Camera2Interop.Extender(b).physical()
         if (!spec.live) b.setTargetFrameRate(Range(spec.fps, spec.fps))
         return b.build()
     }
@@ -201,23 +206,59 @@ class NevaCameraController(private val ctx: Context) {
         .addCameraFilter { infos -> infos.filter { Camera2CameraInfo.from(it).cameraId == id } }
         .build()
 
-    private fun lensOf(info: CameraInfo): LensCam? = runCatching {
-        val c = Camera2CameraInfo.from(info)
-        val focal = c.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: return null
-        val size = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
-        LensCam(c.cameraId, Lenses.equivalent(focal, size.width, size.height))
-    }.getOrNull()
-
-    /** Cari ultrawide terpisah, kecuali kamera utama sudah bisa zoom di bawah 1× sendiri. */
-    private fun detectUltra(p: ProcessCameraProvider): UltraWide? {
-        val backs = CameraSelector.DEFAULT_BACK_CAMERA.filter(p.availableCameraInfos)
-        val mainInfo = backs.firstOrNull() ?: return null
-        val nativeMin = if (Build.VERSION.SDK_INT >= 30)
-            Camera2CameraInfo.from(mainInfo).getCameraCharacteristic(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.lower else null
-        if (nativeMin != null && nativeMin < 0.95f) return null
-        val main = lensOf(mainInfo) ?: return null
-        return Lenses.pickUltra(main, backs.drop(1).mapNotNull { lensOf(it) })
+    private fun equivOf(c: CameraCharacteristics): Float? {
+        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return null
+        val size = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+        return Lenses.equivalent(focal, size.width, size.height)
     }
+
+    /** Laporan semua kamera yang dilihat HP, untuk layar Pengaturan (membantu mencari kenapa ultrawide tidak muncul). */
+    var lensReport by mutableStateOf("Belum ada data"); private set
+
+    /**
+     * Cari ultrawide. Dua kemungkinan: kamera belakang tersendiri yang terlihat CameraX, atau kamera fisik
+     * di dalam kamera logis yang disembunyikan HP (dipilih lewat id fisik). Bila kamera utama sudah bisa
+     * zoom di bawah 1× sendiri, tidak perlu apa-apa.
+     */
+    private fun detectUltra(p: ProcessCameraProvider): UltraWide? {
+        val report = StringBuilder()
+        try {
+            val mgr = ctx.getSystemService(CameraManager::class.java)
+            val seen = p.availableCameraInfos.mapNotNull { runCatching { Camera2CameraInfo.from(it).cameraId }.getOrNull() }.toSet()
+            report.append("Terlihat CameraX: ").append(seen.sorted().joinToString(", ").ifEmpty { "-" }).append('\n')
+            val backs = mgr.cameraIdList.filter { mgr.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
+            for (id in backs) {
+                val c = mgr.getCameraCharacteristics(id)
+                val zr = if (Build.VERSION.SDK_INT >= 30) c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
+                report.append("Kamera $id: setara ${equivOf(c)?.let { "%.0f mm".format(it) } ?: "?"}, zoom ${zr ?: "?"}, fisik ${c.physicalCameraIds.sorted().ifEmpty { listOf("-") }.joinToString("/")}\n")
+            }
+            val mainInfo = CameraSelector.DEFAULT_BACK_CAMERA.filter(p.availableCameraInfos).firstOrNull() ?: return null
+            val mainId = Camera2CameraInfo.from(mainInfo).cameraId
+            val mainChars = mgr.getCameraCharacteristics(mainId)
+            val nativeMin = if (Build.VERSION.SDK_INT >= 30) mainChars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.lower else null
+            if (nativeMin != null && nativeMin < 0.95f) { report.append("Hasil: kamera utama sudah bisa zoom ${nativeMin}×"); return null }
+            val mainEquiv = equivOf(mainChars) ?: return null
+            val physicalIds = mainChars.physicalCameraIds
+            val candidates = buildList {
+                physicalIds.forEach { id -> runCatching { equivOf(mgr.getCameraCharacteristics(id)) }.getOrNull()?.let { add(LensCam(id, it)) } }
+                backs.filter { it != mainId }.forEach { id -> equivOf(mgr.getCameraCharacteristics(id))?.let { add(LensCam(id, it)) } }
+            }.distinctBy { it.id }
+            val found = Lenses.pickUltra(LensCam(mainId, mainEquiv), candidates)
+            if (found == null) { report.append("Hasil: ultrawide tidak ditemukan (utama ${"%.0f".format(mainEquiv)} mm)"); return null }
+            val physical = found.cam.id in physicalIds
+            if (!physical && found.cam.id !in seen) { report.append("Hasil: ultrawide ${found.cam.id} ada tapi disembunyikan HP"); return null }
+            report.append("Hasil: ultrawide ${found.cam.id} (${if (physical) "fisik" else "terpisah"}), ${found.ratio}×")
+            return found.copy(physical = physical)
+        } catch (e: Exception) {
+            report.append("Gagal membaca kamera: ${e.message?.take(80)}")
+            return null
+        } finally { lensReport = report.toString().trim() }
+    }
+
+    /** Id kamera fisik yang harus dipakai semua use case saat ultrawide fisik aktif. */
+    private var physicalId: String? = null
+    private fun <T> Camera2Interop.Extender<T>.physical(): Camera2Interop.Extender<T> =
+        also { id -> physicalId?.let { id.setPhysicalCameraId(it) } }
 
     suspend fun bind(owner: LifecycleOwner, view: PreviewView, spec: BindSpec, faceTrack: Boolean) {
         switchJob?.cancel()
@@ -235,9 +276,10 @@ class NevaCameraController(private val ctx: Context) {
             val ultraCam = ultra?.takeIf { useUltra }
             onUltra = ultraCam != null
             lensName = if (onUltra) "Ultrawide" else "Utama"
+            physicalId = ultraCam?.takeIf { it.physical }?.cam?.id
             val selector = when {
                 spec.front -> CameraSelector.DEFAULT_FRONT_CAMERA
-                ultraCam != null -> byId(ultraCam.cam.id)
+                ultraCam != null && !ultraCam.physical -> byId(ultraCam.cam.id)
                 else -> CameraSelector.DEFAULT_BACK_CAMERA
             }
             // Daftar resolusi tetap milik kamera utama agar pilihan tidak berubah saat pindah lensa.
@@ -257,16 +299,17 @@ class NevaCameraController(private val ctx: Context) {
 
             val ratio = if (spec.mode.isVideo) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
             else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-            val preview = Preview.Builder()
+            val previewBuilder = Preview.Builder()
                 .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
-                .build().also { it.setSurfaceProvider(view.surfaceProvider) }
+            Camera2Interop.Extender(previewBuilder).physical()
+            val preview = previewBuilder.build().also { it.setSurfaceProvider(view.surfaceProvider) }
 
             val cases = mutableListOf<UseCase>(preview)
             if (!spec.mode.isVideo) imageCapture = photoCapture(spec, highQualityNoise).also { cases += it }
             if (spec.mode.isVideo || spec.live) videoCapture = video(spec).also { cases += it }
 
             val effectTargets = when (spec.mode) {
-                CamMode.CINEMATIC -> CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE
+                CamMode.CINEMATIC -> if (spec.videoBokeh) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else 0
                 CamMode.PORTRAIT -> CameraEffect.PREVIEW
                 else -> 0
             }
@@ -376,7 +419,13 @@ class NevaCameraController(private val ctx: Context) {
         switchJob = scope.launch {
             try {
                 bindLens(l.owner, l.view, l.spec, l.face, want)
-                camera?.cameraControl?.setZoomRatio(Lenses.nativeZoom(pendingZoom, u, onUltra))
+                if (want && problem != null) {
+                    // HP menolak lensa ini: kembali ke kamera utama dan matikan zoom di bawah 1×.
+                    ultra = null
+                    bindLens(l.owner, l.view, l.spec, l.face, false)
+                    minZoom = 1f
+                    problem = "Lensa ultrawide tidak bisa dipakai di HP ini"
+                } else camera?.cameraControl?.setZoomRatio(Lenses.nativeZoom(pendingZoom, u, onUltra))
             } finally { switching = false }
         }
     }

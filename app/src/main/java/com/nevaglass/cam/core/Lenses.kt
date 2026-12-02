@@ -7,7 +7,8 @@ import kotlin.math.roundToInt
 data class LensCam(val id: String, val equivFocal: Float)
 
 /** Kamera ultrawide terpisah beserta skala zoomnya terhadap kamera utama (mis. 0,5). */
-data class UltraWide(val cam: LensCam, val ratio: Float)
+/** [physical] = hanya ada sebagai kamera fisik di dalam kamera logis (dipilih lewat id fisik), bukan kamera belakang tersendiri. */
+data class UltraWide(val cam: LensCam, val ratio: Float, val physical: Boolean = false)
 
 /**
  * Pemilihan lensa ultrawide. Banyak HP menyembunyikan ultrawide di balik kamera logis (zoom < 1 langsung jalan),
