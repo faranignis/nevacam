@@ -30,16 +30,22 @@ jobs:
           name: nevacam-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      # Rilis dibuat dengan mendorong branch bernama release/vX.Y.Z; tag dibuat oleh workflow ini.
       - name: Siapkan APK rilis
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: cp app/build/outputs/apk/debug/app-debug.apk "NevaCam-${GITHUB_REF_NAME}.apk"
+        if: startsWith(github.ref, 'refs/heads/release/v')
+        run: |
+          TAG="${GITHUB_REF_NAME#release/}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/debug/app-debug.apk "NevaCam-$TAG.apk"
 
       - name: Publish APK to Releases
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/heads/release/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: NevaCam ${{ github.ref_name }}
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: NevaCam ${{ env.TAG }}
           body: |
             Perbaikan Cinematic gelap (koreksi kecerahan otomatis, rentang AE 24-30 fps), dukungan ultrawide fisik, menu Pengaturan (kartu developer, info lensa, pembaruan), zoom roda, dan keystore tetap.
             Pasang langsung di atas 0.9.0 atau 0.9.1. Dari versi lebih lama, uninstall sekali dulu.
-          files: NevaCam-${{ github.ref_name }}.apk
+          files: NevaCam-${{ env.TAG }}.apk
